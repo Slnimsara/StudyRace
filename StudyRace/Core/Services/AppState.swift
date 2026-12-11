@@ -242,7 +242,7 @@ final class AppState {
         let cal = Calendar.current
         let minSeconds = Config.streakMinimumSeconds
         // Unique days with >= 15 minutes
-        let validDays = Set(sessions.compactMap { session -> Date? in
+        _ = Set(sessions.compactMap { session -> Date? in
             // sum per day check
             return cal.startOfDay(for: session.startedAt)
         })

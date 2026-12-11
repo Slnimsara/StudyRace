@@ -257,7 +257,6 @@ struct FriendsView: View {
                     }
                     .buttonStyle(PressScaleStyle())
                 }
-                .buttonStyle(PressScaleStyle())
 
                 Spacer()
             }
