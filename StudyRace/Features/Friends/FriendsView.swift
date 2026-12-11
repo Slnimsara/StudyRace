@@ -255,7 +255,7 @@ struct FriendsView: View {
                         .padding(.vertical, 16)
                         .background(Capsule().fill(DS.Gradients.accent))
                     }
-                    .buttonStyle(PressScaleStyle())
+                
                 }
 
                 Spacer()
