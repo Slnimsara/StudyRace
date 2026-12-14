@@ -1,4 +1,5 @@
 import SwiftUI
+import PhotosUI
 
 struct OnboardingView: View {
     enum AuthMode: String, CaseIterable, Identifiable {
@@ -23,6 +24,10 @@ struct OnboardingView: View {
     @State private var showResetPassword = false
     @State private var resetEmail = ""
     @State private var appeared = false
+    @State private var avatarPhotoItem: PhotosPickerItem?
+    @State private var avatarCropImage: UIImage?
+    @State private var showAvatarCrop = false
+    @State private var pendingAvatarImage: UIImage?
     @Namespace private var authNamespace
 
     private let emojis = ["🌱", "🌟", "📚", "🎧", "🌙", "🍵", "🪐", "🌿", "🦋", "✨"]
@@ -64,6 +69,22 @@ struct OnboardingView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("We'll email you a secure link to choose a new password.")
+        }
+        .onChange(of: avatarPhotoItem) { _, newItem in
+            guard let newItem else { return }
+            Task { await loadPickedPhoto(newItem) }
+        }
+        .fullScreenCover(isPresented: $showAvatarCrop) {
+            if let avatarCropImage {
+                AvatarCropSheet(image: avatarCropImage) {
+                    showAvatarCrop = false
+                    self.avatarCropImage = nil
+                } onDone: { cropped in
+                    pendingAvatarImage = cropped
+                    showAvatarCrop = false
+                    self.avatarCropImage = nil
+                }
+            }
         }
         .onAppear {
             withAnimation(.spring(response: 0.7, dampingFraction: 0.86)) { appeared = true }
@@ -218,6 +239,48 @@ struct OnboardingView: View {
             )
 
             VStack(alignment: .leading, spacing: 8) {
+                Text("Profile photo (optional)")
+                    .font(DS.font(.caption, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                HStack(spacing: 14) {
+                    ZStack {
+                        if let pendingAvatarImage {
+                            Image(uiImage: pendingAvatarImage)
+                                .resizable()
+                                .scaledToFill()
+                                .frame(width: 72, height: 72)
+                                .clipShape(Circle())
+                        } else {
+                            AvatarView(emoji: emoji, colorHex: color, size: 72)
+                        }
+                        Circle().stroke(.white.opacity(0.6), lineWidth: 1.5)
+                            .frame(width: 72, height: 72)
+                    }
+                    VStack(alignment: .leading, spacing: 8) {
+                        PhotosPicker(selection: $avatarPhotoItem, matching: .images) {
+                            Label("Change photo", systemImage: "photo")
+                                .font(DS.font(.caption, weight: .semibold))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                        }
+                        .buttonStyle(PressableButtonStyle())
+                        .liquidGlass(in: Capsule(), interactive: true)
+
+                        if pendingAvatarImage != nil {
+                            Button("Remove photo") {
+                                pendingAvatarImage = nil
+                                avatarPhotoItem = nil
+                            }
+                            .font(DS.font(.caption, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    Spacer()
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
                 Text("Your study buddy")
                     .font(DS.font(.caption, weight: .semibold))
                     .foregroundStyle(.secondary)
@@ -338,7 +401,7 @@ struct OnboardingView: View {
                     )
                     switch result {
                     case .signedIn:
-                        break
+                        await uploadPendingAvatarIfNeeded()
                     case .confirmationPending:
                         withAnimation(.spring(response: 0.5, dampingFraction: 0.86)) {
                             confirmationPending = true
@@ -351,7 +414,34 @@ struct OnboardingView: View {
                 }
                 Haptics.error()
             }
+
         }
+    }
+
+    private func loadPickedPhoto(_ item: PhotosPickerItem) async {
+        do {
+            guard let data = try await item.loadTransferable(type: Data.self),
+                  let image = UIImage(data: data) else {
+                await MainActor.run { errorMessage = "Couldn't load that photo." }
+                return
+            }
+            await MainActor.run {
+                avatarCropImage = image
+                showAvatarCrop = true
+                avatarPhotoItem = nil
+            }
+        } catch {
+            await MainActor.run {
+                errorMessage = "Couldn't load that photo."
+                avatarPhotoItem = nil
+            }
+        }
+    }
+
+    private func uploadPendingAvatarIfNeeded() async {
+        guard let pendingAvatarImage,
+              let data = AvatarImageProcessor.prepareAvatarData(from: pendingAvatarImage) else { return }
+        try? await appState.uploadAvatar(imageData: data)
     }
 }
 

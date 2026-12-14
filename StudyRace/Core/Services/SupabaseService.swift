@@ -8,6 +8,7 @@ struct ProfileRow: Decodable {
     let display_name: String
     let avatar_emoji: String
     let avatar_color: String
+    let avatar_url: String?
     let weekly_goal_hours: Double
     let show_on_leaderboard: Bool
     let is_admin: Bool?
@@ -21,6 +22,7 @@ struct ProfileRow: Decodable {
             displayName: display_name,
             avatarEmoji: avatar_emoji,
             avatarColor: avatar_color,
+            avatarURL: avatar_url,
             weeklyGoalHours: weekly_goal_hours,
             showOnLeaderboard: show_on_leaderboard,
             isAdmin: is_admin ?? false,
@@ -66,6 +68,7 @@ struct LeaderboardRow: Decodable {
     let display_name: String
     let avatar_emoji: String
     let avatar_color: String
+    let avatar_url: String?
     let total_seconds: Int
     let is_studying: Bool?
     let studying_subject: String?
@@ -85,6 +88,9 @@ struct MessageRow: Decodable {
     let channel_id: UUID
     let user_id: UUID
     let body: String
+    let kind: String?
+    let audio_url: String?
+    let audio_duration_ms: Int?
     let reply_to: UUID?
     let created_at: Date
     let is_deleted: Bool
@@ -158,6 +164,21 @@ private struct ProfileUpdatePayload: Encodable {
     let timezone: String
 }
 
+private struct ProfileAvatarPayload: Encodable {
+    let avatar_url: String?
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        if let avatar_url {
+            try container.encode(avatar_url, forKey: .avatar_url)
+        } else {
+            try container.encodeNil(forKey: .avatar_url)
+        }
+    }
+
+    enum CodingKeys: String, CodingKey { case avatar_url }
+}
+
 private struct FriendshipInsert: Encodable {
     let requester_id: UUID
     let addressee_id: UUID
@@ -205,6 +226,9 @@ private struct MessageInsert: Encodable {
     let channel_id: UUID
     let user_id: UUID
     let body: String
+    let kind: String
+    let audio_url: String?
+    let audio_duration_ms: Int?
     let reply_to: UUID?
 }
 
@@ -346,6 +370,68 @@ final class SupabaseService {
             .update(payload)
             .eq("id", value: profile.id.uuidString)
             .execute()
+    }
+
+    func updateAvatarURL(_ url: String?) async throws {
+        guard let me = currentUserId else { throw AppError.notSignedIn }
+        let client = try requireClient()
+        let payload = ProfileAvatarPayload(avatar_url: url)
+        try await client.from("profiles")
+            .update(payload)
+            .eq("id", value: me.uuidString)
+            .execute()
+    }
+
+    // MARK: - Storage
+    func uploadAvatar(data: Data, userId: UUID) async throws -> String {
+        let client = try requireClient()
+        let path = "\(userId.uuidString.lowercased())/avatar-\(Int(Date().timeIntervalSince1970)).jpg"
+        _ = try await client.storage
+            .from("avatars")
+            .upload(
+                path,
+                data: data,
+                options: FileOptions(cacheControl: "3600", contentType: "image/jpeg", upsert: false)
+            )
+        let publicURL = try client.storage.from("avatars").getPublicURL(path: path)
+        return publicURL.absoluteString
+    }
+
+    func uploadVoice(data: Data, userId: UUID) async throws -> String {
+        let client = try requireClient()
+        let path = "\(userId.uuidString.lowercased())/\(UUID().uuidString.lowercased()).m4a"
+        _ = try await client.storage
+            .from("voice")
+            .upload(
+                path,
+                data: data,
+                options: FileOptions(cacheControl: "3600", contentType: "audio/m4a", upsert: false)
+            )
+        let publicURL = try client.storage.from("voice").getPublicURL(path: path)
+        return publicURL.absoluteString
+    }
+
+    func removeStorageFiles(bucket: String, paths: [String]) async {
+        guard let client, !paths.isEmpty else { return }
+        try? await client.storage.from(bucket).remove(paths: paths)
+    }
+
+    func listStorageFiles(bucket: String, folder: String) async -> [String] {
+        guard let client else { return [] }
+        let files = (try? await client.storage.from(bucket).list(path: folder)) ?? []
+        return files.compactMap { file in
+            let name = file.name
+            guard !name.isEmpty, name != ".emptyFolderPlaceholder" else { return nil }
+            return "\(folder)/\(name)"
+        }
+    }
+
+    func removeAllUserStorageFiles(userId: UUID) async {
+        let folder = userId.uuidString.lowercased()
+        let avatarPaths = await listStorageFiles(bucket: "avatars", folder: folder)
+        let voicePaths = await listStorageFiles(bucket: "voice", folder: folder)
+        await removeStorageFiles(bucket: "avatars", paths: avatarPaths)
+        await removeStorageFiles(bucket: "voice", paths: voicePaths)
     }
 
     func searchProfiles(query: String, excluding id: UUID) async throws -> [UserProfile] {
@@ -556,6 +642,7 @@ final class SupabaseService {
                 displayName: $0.display_name,
                 avatarEmoji: $0.avatar_emoji,
                 avatarColor: $0.avatar_color,
+                avatarURL: $0.avatar_url,
                 totalSeconds: $0.total_seconds,
                 rank: $0.position,
                 isCurrentUser: $0.user_id == me,
@@ -711,7 +798,35 @@ final class SupabaseService {
         guard let me = currentUserId else { throw AppError.notSignedIn }
         let client = try requireClient()
         let id = UUID()
-        let payload = MessageInsert(id: id, channel_id: channelId, user_id: me, body: body, reply_to: replyTo)
+        let payload = MessageInsert(
+            id: id,
+            channel_id: channelId,
+            user_id: me,
+            body: body,
+            kind: "text",
+            audio_url: nil,
+            audio_duration_ms: nil,
+            reply_to: replyTo
+        )
+        try await client.from("messages").insert(payload).execute()
+        return id
+    }
+
+    @discardableResult
+    func sendVoiceMessage(channelId: UUID, audioURL: String, durationMs: Int, replyTo: UUID?) async throws -> UUID {
+        guard let me = currentUserId else { throw AppError.notSignedIn }
+        let client = try requireClient()
+        let id = UUID()
+        let payload = MessageInsert(
+            id: id,
+            channel_id: channelId,
+            user_id: me,
+            body: "🎤 Voice message",
+            kind: "voice",
+            audio_url: audioURL,
+            audio_duration_ms: durationMs,
+            reply_to: replyTo
+        )
         try await client.from("messages").insert(payload).execute()
         return id
     }
@@ -785,5 +900,11 @@ final class SupabaseService {
         let client = try requireClient()
         try await client.rpc("delete_my_account").execute()
         try? await client.auth.signOut()
+    }
+
+    static func storagePath(fromPublicURL urlString: String?, bucket: String) -> String? {
+        guard let urlString, let range = urlString.range(of: "/storage/v1/object/public/\(bucket)/") else { return nil }
+        let path = String(urlString[range.upperBound...])
+        return path.isEmpty ? nil : path
     }
 }

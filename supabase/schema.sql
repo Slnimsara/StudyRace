@@ -17,6 +17,7 @@ create table if not exists public.profiles (
     display_name text not null default '',
     avatar_emoji text not null default '🌟',
     avatar_color text not null default '#B8A9F0',
+    avatar_url text,
     weekly_goal_hours numeric(4,1) not null default 10.0,
     show_on_leaderboard boolean not null default true,
     is_admin boolean not null default false,
@@ -29,6 +30,7 @@ create table if not exists public.profiles (
 alter table public.profiles add column if not exists is_admin boolean not null default false;
 alter table public.profiles add column if not exists timezone text not null default 'UTC';
 alter table public.profiles add column if not exists updated_at timestamptz not null default now();
+alter table public.profiles add column if not exists avatar_url text;
 
 create unique index if not exists profiles_username_unique on public.profiles (lower(username));
 create index if not exists idx_profiles_username_search on public.profiles (lower(username));
@@ -118,11 +120,19 @@ create table if not exists public.messages (
     channel_id uuid not null references public.channels(id) on delete cascade,
     user_id uuid not null references public.profiles(id) on delete cascade,
     body text not null,
+    kind text not null default 'text',
+    audio_url text,
+    audio_duration_ms integer,
     reply_to uuid references public.messages(id) on delete set null,
     is_deleted boolean not null default false,
     created_at timestamptz not null default now(),
-    constraint messages_body_length check (char_length(btrim(body)) between 1 and 500)
+    constraint messages_body_length check (char_length(btrim(body)) between 1 and 500),
+    constraint messages_kind_check check (kind in ('text', 'voice'))
 );
+
+alter table public.messages add column if not exists kind text not null default 'text';
+alter table public.messages add column if not exists audio_url text;
+alter table public.messages add column if not exists audio_duration_ms integer;
 
 create index if not exists idx_messages_channel_created on public.messages(channel_id, created_at desc);
 create index if not exists idx_messages_created on public.messages(created_at desc);
@@ -380,6 +390,7 @@ for each row execute function public.handle_new_user();
 -- 5. Leaderboard RPCs (period boundaries use the viewer's timezone)
 -- ============================================================================
 
+drop function if exists public.get_leaderboard(text, text);
 create or replace function public.get_leaderboard(
     p_scope text default 'friends',
     p_period text default 'weekly'
@@ -393,7 +404,8 @@ returns table (
     avatar_color text,
     total_seconds integer,
     is_studying boolean,
-    studying_subject text
+    studying_subject text,
+    avatar_url text
 )
 language plpgsql
 stable
@@ -442,7 +454,7 @@ begin
           and (f.requester_id = v_uid or f.addressee_id = v_uid)
     ),
     visible as (
-        select p.id, p.username, p.display_name, p.avatar_emoji, p.avatar_color
+        select p.id, p.username, p.display_name, p.avatar_emoji, p.avatar_color, p.avatar_url
         from public.profiles p
         where (p_scope = 'friends' and (p.id = v_uid or p.id in (select friend_id from friend_ids)))
            or (p_scope = 'global' and p.show_on_leaderboard = true)
@@ -454,13 +466,14 @@ begin
             v.display_name,
             v.avatar_emoji,
             v.avatar_color,
+            v.avatar_url,
             coalesce(sum(s.duration_seconds), 0)::integer as total_seconds
         from visible v
         left join public.study_sessions s
             on s.user_id = v.id
            and s.started_at >= v_start
            and s.started_at <= now()
-        group by v.id, v.username, v.display_name, v.avatar_emoji, v.avatar_color
+        group by v.id, v.username, v.display_name, v.avatar_emoji, v.avatar_color, v.avatar_url
     )
     select
         (row_number() over (order by t.total_seconds desc, t.username asc))::integer as "position",
@@ -471,7 +484,8 @@ begin
         t.avatar_color,
         t.total_seconds,
         coalesce(ls.is_studying, false),
-        case when coalesce(ls.is_studying, false) then ls.subject_name else null end
+        case when coalesce(ls.is_studying, false) then ls.subject_name else null end,
+        t.avatar_url
     from totals t
     left join public.live_status ls on ls.user_id = t.id
     order by t.total_seconds desc, t.username asc;
@@ -807,7 +821,57 @@ end;
 $$;
 
 -- ============================================================================
--- 10. Seed study rooms (exact tab order) and the initial version row
+-- 10. Storage buckets (avatars, voice) and policies
+-- ============================================================================
+-- Public buckets: files are readable by URL. Writes are limited to each user's
+-- own folder (first path segment must be the user's auth uid).
+
+insert into storage.buckets (id, name, public)
+values ('avatars', 'avatars', true), ('voice', 'voice', true)
+on conflict (id) do update set public = excluded.public;
+
+drop policy if exists "Avatar images are publicly readable" on storage.objects;
+create policy "Avatar images are publicly readable" on storage.objects
+for select to public using (bucket_id = 'avatars');
+
+drop policy if exists "Users upload own avatar" on storage.objects;
+create policy "Users upload own avatar" on storage.objects
+for insert to authenticated
+with check (bucket_id = 'avatars' and (storage.foldername(name))[1] = auth.uid()::text);
+
+drop policy if exists "Users update own avatar" on storage.objects;
+create policy "Users update own avatar" on storage.objects
+for update to authenticated
+using (bucket_id = 'avatars' and (storage.foldername(name))[1] = auth.uid()::text)
+with check (bucket_id = 'avatars' and (storage.foldername(name))[1] = auth.uid()::text);
+
+drop policy if exists "Users delete own avatar" on storage.objects;
+create policy "Users delete own avatar" on storage.objects
+for delete to authenticated
+using (bucket_id = 'avatars' and (storage.foldername(name))[1] = auth.uid()::text);
+
+drop policy if exists "Voice messages are publicly readable" on storage.objects;
+create policy "Voice messages are publicly readable" on storage.objects
+for select to public using (bucket_id = 'voice');
+
+drop policy if exists "Users upload own voice" on storage.objects;
+create policy "Users upload own voice" on storage.objects
+for insert to authenticated
+with check (bucket_id = 'voice' and (storage.foldername(name))[1] = auth.uid()::text);
+
+drop policy if exists "Users update own voice" on storage.objects;
+create policy "Users update own voice" on storage.objects
+for update to authenticated
+using (bucket_id = 'voice' and (storage.foldername(name))[1] = auth.uid()::text)
+with check (bucket_id = 'voice' and (storage.foldername(name))[1] = auth.uid()::text);
+
+drop policy if exists "Users delete own voice" on storage.objects;
+create policy "Users delete own voice" on storage.objects
+for delete to authenticated
+using (bucket_id = 'voice' and (storage.foldername(name))[1] = auth.uid()::text);
+
+-- ============================================================================
+-- 11. Seed study rooms (exact tab order) and the initial version row
 -- ============================================================================
 
 insert into public.channels (id, name, emoji, color_hex, description, sort_order)

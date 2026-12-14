@@ -71,6 +71,9 @@ final class AppState {
             applyNotificationSettings()
         }
     }
+    var performanceModeRaw: String {
+        didSet { defaults.set(performanceModeRaw, forKey: Keys.performanceMode) }
+    }
 
     // MARK: - Dependencies
     private let supabase = SupabaseService.shared
@@ -97,6 +100,7 @@ final class AppState {
         static let askedNotifications = "studyrace.notificationsAsked"
         static let timezone = "studyrace.lastSyncedTimezone"
         static let profileCache = "studyrace.cachedProfile"
+        static let performanceMode = "studyrace.performanceMode"
     }
 
     private init() {
@@ -104,8 +108,23 @@ final class AppState {
         notificationsEnabled = defaults.object(forKey: Keys.notifications) as? Bool ?? true
         dailyReminderHour = defaults.object(forKey: Keys.reminderHour) as? Int ?? 19
         dailyReminderMinute = defaults.object(forKey: Keys.reminderMinute) as? Int ?? 0
+        performanceModeRaw = defaults.string(forKey: Keys.performanceMode) ?? PerformanceMode.auto.rawValue
         network.start()
         isOffline = !network.isOnline
+    }
+
+    var performanceMode: PerformanceMode {
+        get { PerformanceMode(rawValue: performanceModeRaw) ?? .auto }
+        set { performanceModeRaw = newValue.rawValue }
+    }
+
+    var reduceEffects: Bool {
+        switch performanceMode {
+        case .high: return false
+        case .batterySaver: return true
+        case .auto:
+            return ProcessInfo.processInfo.isLowPowerModeEnabled || ProcessInfo.processInfo.thermalState == .serious || ProcessInfo.processInfo.thermalState == .critical
+        }
     }
 
     // MARK: - Computed
@@ -394,7 +413,11 @@ final class AppState {
     }
 
     func deleteAccount() async throws {
+        let userId = currentUserId
         do {
+            if let userId {
+                await supabase.removeAllUserStorageFiles(userId: userId)
+            }
             try await supabase.deleteAccount()
         } catch {
             throw AppError.server("We couldn't delete your account. \(error.localizedDescription)")
@@ -571,6 +594,42 @@ final class AppState {
             cacheProfile(updated)
         } catch {
             throw AppError.from(error)
+        }
+    }
+
+    func uploadAvatar(imageData: Data) async throws {
+        guard var current = profile else { throw AppError.notSignedIn }
+        let previousURL = current.avatarURL
+        let newURL = try await supabase.uploadAvatar(data: imageData, userId: current.id)
+        do {
+            try await supabase.updateAvatarURL(newURL)
+        } catch {
+            // Best effort cleanup of the newly uploaded file if profile update fails.
+            if let path = SupabaseService.storagePath(fromPublicURL: newURL, bucket: "avatars") {
+                await supabase.removeStorageFiles(bucket: "avatars", paths: [path])
+            }
+            throw AppError.from(error)
+        }
+        current.avatarURL = newURL
+        profile = current
+        knownProfiles[current.id] = current
+        cacheProfile(current)
+        if let oldPath = SupabaseService.storagePath(fromPublicURL: previousURL, bucket: "avatars"),
+           oldPath != SupabaseService.storagePath(fromPublicURL: newURL, bucket: "avatars") {
+            await supabase.removeStorageFiles(bucket: "avatars", paths: [oldPath])
+        }
+    }
+
+    func removeAvatar() async throws {
+        guard var current = profile else { throw AppError.notSignedIn }
+        let previousURL = current.avatarURL
+        try await supabase.updateAvatarURL(nil)
+        current.avatarURL = nil
+        profile = current
+        knownProfiles[current.id] = current
+        cacheProfile(current)
+        if let oldPath = SupabaseService.storagePath(fromPublicURL: previousURL, bucket: "avatars") {
+            await supabase.removeStorageFiles(bucket: "avatars", paths: [oldPath])
         }
     }
 
@@ -867,6 +926,7 @@ final class AppState {
 
     private func makeMessage(_ row: MessageRow, replyPreview: String?) -> ChatMessage {
         let author = knownProfiles[row.user_id]
+        let kind = MessageKind(rawValue: row.kind ?? "text") ?? .text
         return ChatMessage(
             id: row.id,
             channelId: row.channel_id,
@@ -875,7 +935,11 @@ final class AppState {
             displayName: author?.displayName ?? "Studier",
             avatarEmoji: author?.avatarEmoji ?? "🌟",
             avatarColor: author?.avatarColor ?? "#B8A9F0",
+            avatarURL: author?.avatarURL,
             body: row.is_deleted ? "This message was deleted" : row.body,
+            kind: row.is_deleted ? .text : kind,
+            audioURL: row.is_deleted ? nil : row.audio_url,
+            audioDurationMs: row.audio_duration_ms,
             replyTo: row.reply_to,
             replyPreview: replyPreview,
             createdAt: row.created_at,
@@ -924,6 +988,19 @@ final class AppState {
         }
         do {
             let id = try await supabase.sendMessage(channelId: channelId, body: trimmed, replyTo: replyTo)
+            await refreshChannelPreviewsSoon()
+            return id
+        } catch {
+            throw AppError.from(error)
+        }
+    }
+
+    @discardableResult
+    func sendVoiceMessage(channelId: UUID, audioData: Data, durationMs: Int, replyTo: UUID?) async throws -> UUID {
+        guard let userId = currentUserId else { throw AppError.notSignedIn }
+        do {
+            let url = try await supabase.uploadVoice(data: audioData, userId: userId)
+            let id = try await supabase.sendVoiceMessage(channelId: channelId, audioURL: url, durationMs: durationMs, replyTo: replyTo)
             await refreshChannelPreviewsSoon()
             return id
         } catch {

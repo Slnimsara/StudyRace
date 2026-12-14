@@ -158,8 +158,11 @@ struct MedalView: View {
     var shineProgress: Double? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(AppState.self) private var appState
     @State private var shinePhase: Double = 0
     @State private var sparklePhase: Double = 0
+
+    private var effectsEnabled: Bool { animated && !reduceMotion && !appState.reduceEffects }
 
     var body: some View {
         ZStack {
@@ -189,6 +192,7 @@ struct MedalView: View {
             }
         }
         .frame(width: size * 1.2, height: size * 1.2)
+        .drawingGroup()
         .opacity(locked ? 0.62 : 1)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(tier.name) medal, \(locked ? "locked" : "unlocked")")
@@ -412,22 +416,24 @@ struct MedalView: View {
         }
     }
 
+    @ViewBuilder
     private var sparkles: some View {
-        ForEach(Array(sparklePositions.prefix(tier.sparkleCount).enumerated()), id: \.offset) { index, position in
-            let wave = reduceMotion ? 0 : sin(sparklePhase * 2 * .pi + Double(index))
-            Image(systemName: "sparkle")
-                .font(.system(size: size * (index == 1 ? 0.075 : 0.055), weight: .bold))
-                .foregroundStyle(.white.opacity(0.9))
-                .position(x: size * position.x, y: size * position.y)
-                .opacity(0.35 + 0.65 * abs(wave))
-                .scaleEffect(0.8 + 0.3 * abs(wave))
-        }
-        .allowsHitTesting(false)
-        .onAppear {
-            guard !reduceMotion else { return }
-            sparklePhase = 0
-            withAnimation(.linear(duration: 2.8).repeatForever(autoreverses: false)) {
-                sparklePhase = 1
+        if effectsEnabled {
+            ForEach(Array(sparklePositions.prefix(tier.sparkleCount).enumerated()), id: \.offset) { index, position in
+                let wave = sin(sparklePhase * 2 * .pi + Double(index))
+                Image(systemName: "sparkle")
+                    .font(.system(size: size * (index == 1 ? 0.075 : 0.055), weight: .bold))
+                    .foregroundStyle(.white.opacity(0.9))
+                    .position(x: size * position.x, y: size * position.y)
+                    .opacity(0.35 + 0.65 * abs(wave))
+                    .scaleEffect(0.8 + 0.3 * abs(wave))
+            }
+            .allowsHitTesting(false)
+            .onAppear {
+                sparklePhase = 0
+                withAnimation(.linear(duration: 2.8).repeatForever(autoreverses: false)) {
+                    sparklePhase = 1
+                }
             }
         }
     }
@@ -439,21 +445,20 @@ struct MedalView: View {
     // MARK: Shine
     @ViewBuilder
     private var shine: some View {
-        if locked || reduceMotion {
+        if locked || !effectsEnabled {
             EmptyView()
         } else if let shineProgress {
             shineBand(phase: shineProgress)
-        } else if animated {
+        } else {
             shineBand(phase: shinePhase)
                 .onAppear(perform: startShine)
-        } else {
-            EmptyView()
         }
     }
 
     /// A single 3.5-second diagonal sweep, driven by Core Animation instead of a
     /// per-frame TimelineView. This keeps a shelf of medals at 60 fps.
     private func startShine() {
+        guard effectsEnabled else { return }
         shinePhase = 0
         withAnimation(.linear(duration: 3.5).repeatForever(autoreverses: false)) {
             shinePhase = 1

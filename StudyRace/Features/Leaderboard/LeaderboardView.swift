@@ -13,7 +13,7 @@ struct LeaderboardView: View {
         ZStack {
             CalmBackground()
             ScrollView(showsIndicators: false) {
-                VStack(spacing: DS.Metrics.sectionSpacing) {
+                LazyVStack(spacing: DS.Metrics.sectionSpacing) {
                     header
                     scopePicker
                     periodPicker
@@ -173,7 +173,7 @@ struct LeaderboardView: View {
     private func podiumColumn(_ entry: LeaderboardEntry, place: Int, height: CGFloat) -> some View {
         VStack(spacing: 7) {
             ZStack(alignment: .topTrailing) {
-                AvatarView(emoji: entry.avatarEmoji, colorHex: entry.avatarColor, size: place == 1 ? 62 : 52)
+                AvatarView(emoji: entry.avatarEmoji, colorHex: entry.avatarColor, url: entry.avatarURL, size: place == 1 ? 62 : 52)
                 if place == 1 {
                     Image(systemName: "crown.fill")
                         .font(.system(size: 17, weight: .bold))
@@ -234,7 +234,7 @@ struct LeaderboardView: View {
                     .frame(width: 26)
                     .contentTransition(.numericText())
 
-                AvatarView(emoji: entry.avatarEmoji, colorHex: entry.avatarColor, size: 42)
+                AvatarView(emoji: entry.avatarEmoji, colorHex: entry.avatarColor, url: entry.avatarURL, size: 42)
 
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 5) {

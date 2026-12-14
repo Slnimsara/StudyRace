@@ -90,16 +90,25 @@ enum DS {
 struct CalmBackground: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(AppState.self) private var appState
+
+    private var motionPaused: Bool { reduceMotion || scenePhase != .active }
+    private var staticOnly: Bool { appState.reduceEffects }
 
     var body: some View {
         ZStack {
             base
-            if #available(iOS 18.0, *) {
-                MeshBackground(scheme: scheme, reduceMotion: reduceMotion)
+            if staticOnly {
+                fallbackWash
+            } else if #available(iOS 18.0, *) {
+                MeshBackground(scheme: scheme, reduceMotion: reduceMotion, paused: motionPaused)
             } else {
                 fallbackWash
             }
-            orbs
+            if !staticOnly {
+                orbs
+            }
             Color.white.opacity(scheme == .dark ? 0.0 : 0.10)
         }
         .ignoresSafeArea()
@@ -168,6 +177,7 @@ struct CalmBackground: View {
                     .frame(width: geo.size.width * 0.9, height: geo.size.width * 0.9)
                     .offset(x: -geo.size.width * 0.1, y: geo.size.height * 0.40)
             }
+            .drawingGroup()
         }
     }
 
@@ -208,10 +218,11 @@ struct CalmBackground: View {
 private struct MeshBackground: View {
     let scheme: ColorScheme
     let reduceMotion: Bool
+    let paused: Bool
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: reduceMotion ? 10 : 1.0 / 60.0, paused: reduceMotion)) { timeline in
-            let t = reduceMotion ? 0 : timeline.date.timeIntervalSinceReferenceDate
+        TimelineView(.animation(minimumInterval: (reduceMotion || paused) ? 10 : 1.0 / 30.0, paused: reduceMotion || paused)) { timeline in
+            let t = (reduceMotion || paused) ? 0 : timeline.date.timeIntervalSinceReferenceDate
             MeshGradient(
                 width: 3,
                 height: 3,
@@ -456,8 +467,13 @@ struct GlassIconButton: View {
 struct AvatarView: View {
     let emoji: String
     let colorHex: String
+    var url: String? = nil
     var size: CGFloat = 44
     var showRing: Bool = true
+
+    @Environment(\.displayScale) private var displayScale
+    @State private var loadedImage: UIImage?
+    @State private var failedURL: String?
 
     var body: some View {
         ZStack {
@@ -469,15 +485,65 @@ struct AvatarView: View {
                         endPoint: .bottomTrailing
                     )
                 )
+
+            if let url, !url.isEmpty, loadedImage == nil, failedURL != url {
+                ShimmerBlock(height: size, cornerRadius: size / 2)
+                    .frame(width: size, height: size)
+                    .clipShape(Circle())
+                    .transition(.opacity)
+            }
+
+            if let loadedImage {
+                Image(uiImage: loadedImage)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: size, height: size)
+                    .clipShape(Circle())
+                    .transition(.opacity)
+            } else {
+                Text(emoji)
+                    .font(.system(size: size * 0.46))
+                    .minimumScaleFactor(0.5)
+                    .transition(.opacity)
+            }
+
             if showRing {
                 Circle().stroke(.white.opacity(0.62), lineWidth: 1.5)
             }
-            Text(emoji)
-                .font(.system(size: size * 0.46))
-                .minimumScaleFactor(0.5)
         }
         .frame(width: size, height: size)
+        .clipped()
         .accessibilityLabel("Avatar \(emoji)")
+        .task(id: cacheKey) {
+            await loadImageIfNeeded()
+        }
+    }
+
+    private var cacheKey: String {
+        guard let url, !url.isEmpty else { return "none|\(Int(size))" }
+        return AvatarImageCache.key(url: url, pointSize: size, scale: displayScale)
+    }
+
+    private func loadImageIfNeeded() async {
+        guard let url, !url.isEmpty else {
+            loadedImage = nil
+            failedURL = nil
+            return
+        }
+        if failedURL == url { return }
+        let key = AvatarImageCache.key(url: url, pointSize: size, scale: displayScale)
+        if let cached = AvatarImageCache.shared.cachedImage(for: key) {
+            loadedImage = cached
+            return
+        }
+        let image = await AvatarImageCache.shared.load(urlString: url, pointSize: size, scale: displayScale)
+        if let image {
+            withAnimation(.easeOut(duration: 0.22)) {
+                loadedImage = image
+            }
+        } else {
+            failedURL = url
+        }
     }
 }
 

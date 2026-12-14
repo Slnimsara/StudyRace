@@ -30,7 +30,7 @@ struct ChatProfileSheet: View {
                     }
 
                     VStack(spacing: 10) {
-                        AvatarView(emoji: profile.avatarEmoji, colorHex: profile.avatarColor, size: 92)
+                        AvatarView(emoji: profile.avatarEmoji, colorHex: profile.avatarColor, url: profile.avatarURL, size: 92)
                             .shadow(color: Color(hex: profile.avatarColor).opacity(0.35), radius: 18, x: 0, y: 8)
                         Text(profile.displayName)
                             .font(DS.font(.title2, weight: .bold))

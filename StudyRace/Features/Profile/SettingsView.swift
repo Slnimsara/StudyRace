@@ -171,6 +171,21 @@ struct SettingsView: View {
 
                     Divider().opacity(0.3)
 
+                    VStack(alignment: .leading, spacing: 9) {
+                        Text("Performance mode")
+                            .font(DS.font(.subheadline, weight: .semibold))
+                        Text("Battery saver turns off background motion, shine and confetti.")
+                            .font(DS.font(.caption2))
+                            .foregroundStyle(.secondary)
+                        VStack(spacing: 6) {
+                            performanceButton(.auto)
+                            performanceButton(.high)
+                            performanceButton(.batterySaver)
+                        }
+                    }
+
+                    Divider().opacity(0.3)
+
                     Button {
                         showBlocked = true
                     } label: {
@@ -227,6 +242,40 @@ struct SettingsView: View {
                 Task { await appState.setShowOnLeaderboard(newValue) }
             }
         )
+    }
+
+    private func performanceButton(_ mode: PerformanceMode) -> some View {
+        let selected = appState.performanceMode == mode
+        return Button {
+            Haptics.selection()
+            appState.performanceMode = mode
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: selected ? "largecircle.fill.circle" : "circle")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(selected ? DS.Colors.lavender : .secondary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(mode.title)
+                        .font(DS.font(.caption, weight: .semibold))
+                        .foregroundStyle(.primary)
+                    Text(mode.subtitle)
+                        .font(DS.font(.caption2))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background {
+                if selected {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(DS.Colors.lavender.opacity(0.12))
+                }
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+        .buttonStyle(PressableButtonStyle())
     }
 
     private func themeButton(_ title: String, value: String, icon: String) -> some View {
@@ -364,7 +413,7 @@ struct BlockedUsersView: View {
                         ForEach(appState.blocks) { blocked in
                             GlassCard(cornerRadius: 22, padding: 14) {
                                 HStack(spacing: 12) {
-                                    AvatarView(emoji: blocked.profile.avatarEmoji, colorHex: blocked.profile.avatarColor, size: 42)
+                                    AvatarView(emoji: blocked.profile.avatarEmoji, colorHex: blocked.profile.avatarColor, url: blocked.profile.avatarURL, size: 42)
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(blocked.profile.displayName)
                                             .font(DS.font(.subheadline, weight: .semibold))

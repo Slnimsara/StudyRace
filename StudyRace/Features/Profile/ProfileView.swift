@@ -1,4 +1,5 @@
 import SwiftUI
+import PhotosUI
 
 struct ProfileView: View {
     @Environment(AppState.self) private var appState
@@ -6,6 +7,11 @@ struct ProfileView: View {
     @State private var showEdit = false
     @State private var showAnnouncements = false
     @State private var showVersion = false
+    @State private var photoItem: PhotosPickerItem?
+    @State private var cropImage: UIImage?
+    @State private var showCrop = false
+    @State private var showPhotoOptions = false
+    @State private var isUploadingPhoto = false
 
     var body: some View {
         ZStack {
@@ -46,6 +52,33 @@ struct ProfileView: View {
                 .presentationBackground(.clear)
             }
         }
+        .confirmationDialog("Profile photo", isPresented: $showPhotoOptions, titleVisibility: .visible) {
+            PhotosPicker(selection: $photoItem, matching: .images) {
+                Text("Change photo")
+            }
+            if appState.currentUser.avatarURL != nil {
+                Button("Remove photo", role: .destructive) {
+                    Task { await removePhoto() }
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        }
+        .onChange(of: photoItem) { _, newItem in
+            guard let newItem else { return }
+            Task { await loadPickedPhoto(newItem) }
+        }
+        .fullScreenCover(isPresented: $showCrop) {
+            if let cropImage {
+                AvatarCropSheet(image: cropImage) {
+                    showCrop = false
+                    self.cropImage = nil
+                } onDone: { cropped in
+                    showCrop = false
+                    self.cropImage = nil
+                    Task { await uploadPhoto(cropped) }
+                }
+            }
+        }
     }
 
     // MARK: - Header
@@ -73,8 +106,28 @@ struct ProfileView: View {
         GlassCard(cornerRadius: DS.Radius.largeCard) {
             VStack(spacing: 12) {
                 ZStack(alignment: .bottomTrailing) {
-                    AvatarView(emoji: appState.currentUser.avatarEmoji, colorHex: appState.currentUser.avatarColor, size: 96)
-                        .shadow(color: Color(hex: appState.currentUser.avatarColor).opacity(0.4), radius: 20, x: 0, y: 8)
+                    Button {
+                        Haptics.selection()
+                        showPhotoOptions = true
+                    } label: {
+                        ZStack {
+                            AvatarView(
+                                emoji: appState.currentUser.avatarEmoji,
+                                colorHex: appState.currentUser.avatarColor,
+                                url: appState.currentUser.avatarURL,
+                                size: 96
+                            )
+                            .shadow(color: Color(hex: appState.currentUser.avatarColor).opacity(0.4), radius: 20, x: 0, y: 8)
+                            if isUploadingPhoto {
+                                Circle()
+                                    .fill(.black.opacity(0.25))
+                                    .frame(width: 96, height: 96)
+                                ProgressView().tint(.white)
+                            }
+                        }
+                    }
+                    .buttonStyle(PressableButtonStyle())
+                    .accessibilityLabel("Change profile photo")
                     MedalView(tier: appState.currentTier, size: 34, animated: true)
                         .offset(x: 10, y: 4)
                 }
@@ -280,6 +333,67 @@ struct ProfileView: View {
             }
         }
     }
+
+    // MARK: - Photo
+    private func loadPickedPhoto(_ item: PhotosPickerItem) async {
+        do {
+            guard let data = try await item.loadTransferable(type: Data.self),
+                  let image = UIImage(data: data) else {
+                await MainActor.run { appState.showToast(.error("Couldn't load that photo.")) }
+                return
+            }
+            await MainActor.run {
+                cropImage = image
+                showCrop = true
+                photoItem = nil
+            }
+        } catch {
+            await MainActor.run {
+                appState.showToast(.error("Couldn't load that photo."))
+                photoItem = nil
+            }
+        }
+    }
+
+    private func uploadPhoto(_ image: UIImage) async {
+        guard let data = AvatarImageProcessor.prepareAvatarData(from: image) else {
+            await MainActor.run { appState.showToast(.error("Couldn't prepare that photo.")) }
+            return
+        }
+        await MainActor.run { isUploadingPhoto = true }
+        do {
+            try await appState.uploadAvatar(imageData: data)
+            await MainActor.run {
+                isUploadingPhoto = false
+                Haptics.success()
+                appState.showToast(.success("Profile photo updated."))
+            }
+        } catch {
+            await MainActor.run {
+                isUploadingPhoto = false
+                Haptics.error()
+                appState.showToast(.error(AppError.from(error).localizedDescription))
+            }
+        }
+    }
+
+    private func removePhoto() async {
+        await MainActor.run { isUploadingPhoto = true }
+        do {
+            try await appState.removeAvatar()
+            await MainActor.run {
+                isUploadingPhoto = false
+                Haptics.success()
+                appState.showToast(.success("Profile photo removed."))
+            }
+        } catch {
+            await MainActor.run {
+                isUploadingPhoto = false
+                Haptics.error()
+                appState.showToast(.error(AppError.from(error).localizedDescription))
+            }
+        }
+    }
 }
 
 // MARK: - Edit profile
@@ -311,7 +425,7 @@ struct EditProfileSheet: View {
                     }
 
                     VStack(spacing: 10) {
-                        AvatarView(emoji: draft.avatarEmoji, colorHex: draft.avatarColor, size: 88)
+                        AvatarView(emoji: draft.avatarEmoji, colorHex: draft.avatarColor, url: draft.avatarURL, size: 88)
                         Text("@\(draft.username)")
                             .font(DS.font(.subheadline))
                             .foregroundStyle(.secondary)

@@ -115,6 +115,7 @@ struct HomeView: View {
                 AvatarView(
                     emoji: appState.currentUser.avatarEmoji,
                     colorHex: appState.currentUser.avatarColor,
+                    url: appState.currentUser.avatarURL,
                     size: 46
                 )
                 .onTapGesture {
@@ -362,7 +363,7 @@ struct HomeView: View {
                                 .font(DS.font(.headline, weight: .bold))
                                 .foregroundStyle(entry.rank <= 3 ? DS.Colors.gold : .secondary)
                                 .frame(width: 22)
-                            AvatarView(emoji: entry.avatarEmoji, colorHex: entry.avatarColor, size: 34)
+                            AvatarView(emoji: entry.avatarEmoji, colorHex: entry.avatarColor, url: entry.avatarURL, size: 34)
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(entry.displayName)
                                     .font(DS.font(.subheadline, weight: .semibold))

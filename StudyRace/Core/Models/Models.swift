@@ -8,6 +8,7 @@ struct UserProfile: Identifiable, Codable, Hashable {
     var displayName: String
     var avatarEmoji: String
     var avatarColor: String
+    var avatarURL: String?
     var weeklyGoalHours: Double
     var showOnLeaderboard: Bool
     var isAdmin: Bool
@@ -26,6 +27,7 @@ struct UserProfile: Identifiable, Codable, Hashable {
             displayName: "",
             avatarEmoji: "🌟",
             avatarColor: "#B8A9F0",
+            avatarURL: nil,
             weeklyGoalHours: 10,
             showOnLeaderboard: true,
             isAdmin: false,
@@ -114,6 +116,7 @@ struct LeaderboardEntry: Identifiable, Hashable {
     var displayName: String
     var avatarEmoji: String
     var avatarColor: String
+    var avatarURL: String?
     var totalSeconds: Int
     var rank: Int
     var isCurrentUser: Bool
@@ -272,6 +275,11 @@ struct ChatChannel: Identifiable, Hashable {
     var sortOrder: Int
 }
 
+enum MessageKind: String, Codable, Hashable {
+    case text
+    case voice
+}
+
 struct ChatMessage: Identifiable, Hashable {
     var id: UUID
     var channelId: UUID
@@ -280,7 +288,11 @@ struct ChatMessage: Identifiable, Hashable {
     var displayName: String
     var avatarEmoji: String
     var avatarColor: String
+    var avatarURL: String?
     var body: String
+    var kind: MessageKind
+    var audioURL: String?
+    var audioDurationMs: Int?
     var replyTo: UUID?
     var replyPreview: String?
     var createdAt: Date
@@ -288,6 +300,8 @@ struct ChatMessage: Identifiable, Hashable {
     var isPending: Bool = false
     var isFailed: Bool = false
     var isDeleted: Bool = false
+
+    var isVoice: Bool { kind == .voice }
 }
 
 struct BlockedUser: Identifiable, Hashable {
@@ -379,6 +393,30 @@ func formatTimeHMS(seconds: Int) -> String {
 func formatTimeShort(seconds: Int) -> String {
     let safe = max(seconds, 0)
     return String(format: "%02d:%02d", safe / 60, safe % 60)
+}
+
+enum PerformanceMode: String, CaseIterable, Identifiable {
+    case auto
+    case high
+    case batterySaver
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .auto: return "Auto"
+        case .high: return "High quality"
+        case .batterySaver: return "Battery saver"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .auto: return "Balances visuals and battery"
+        case .high: return "Full animations and effects"
+        case .batterySaver: return "Turns off background motion, shine and confetti"
+        }
+    }
 }
 
 // MARK: - App tabs

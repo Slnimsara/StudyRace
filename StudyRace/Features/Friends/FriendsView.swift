@@ -13,7 +13,7 @@ struct FriendsView: View {
         ZStack {
             CalmBackground()
             ScrollView(showsIndicators: false) {
-                VStack(spacing: DS.Metrics.sectionSpacing) {
+                LazyVStack(spacing: DS.Metrics.sectionSpacing) {
                     header
                     searchField
                     if trimmedQuery.count >= 2 {
@@ -124,7 +124,7 @@ struct FriendsView: View {
         let isPending = appState.outgoingRequests.contains { $0.profile.id == profile.id }
         return GlassCard(cornerRadius: 24, padding: 14) {
             HStack(spacing: 12) {
-                AvatarView(emoji: profile.avatarEmoji, colorHex: profile.avatarColor, size: 44)
+                AvatarView(emoji: profile.avatarEmoji, colorHex: profile.avatarColor, url: profile.avatarURL, size: 44)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(profile.displayName)
                         .font(DS.font(.subheadline, weight: .semibold))
@@ -179,7 +179,7 @@ struct FriendsView: View {
                             Button {
                                 selectedProfile = request.profile
                             } label: {
-                                AvatarView(emoji: request.profile.avatarEmoji, colorHex: request.profile.avatarColor, size: 44)
+                                AvatarView(emoji: request.profile.avatarEmoji, colorHex: request.profile.avatarColor, url: request.profile.avatarURL, size: 44)
                             }
                             .buttonStyle(PressableButtonStyle(scale: 0.94))
                             VStack(alignment: .leading, spacing: 2) {
@@ -255,7 +255,7 @@ struct FriendsView: View {
                     selectedProfile = friend.profile
                 } label: {
                     ZStack(alignment: .bottomTrailing) {
-                        AvatarView(emoji: friend.profile.avatarEmoji, colorHex: friend.profile.avatarColor, size: 46)
+                        AvatarView(emoji: friend.profile.avatarEmoji, colorHex: friend.profile.avatarColor, url: friend.profile.avatarURL, size: 46)
                         if friend.isStudying {
                             Circle()
                                 .fill(DS.Colors.success)
@@ -318,7 +318,7 @@ struct FriendsView: View {
                     .foregroundStyle(.secondary)
                 ForEach(appState.outgoingRequests) { request in
                     HStack(spacing: 10) {
-                        AvatarView(emoji: request.profile.avatarEmoji, colorHex: request.profile.avatarColor, size: 30)
+                        AvatarView(emoji: request.profile.avatarEmoji, colorHex: request.profile.avatarColor, url: request.profile.avatarURL, size: 30)
                         Text(request.profile.displayName)
                             .font(DS.font(.caption, weight: .medium))
                         Spacer()

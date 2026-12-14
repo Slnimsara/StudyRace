@@ -186,6 +186,13 @@ struct ChatRoomView: View {
     @State private var selectedProfile: UserProfile?
     @State private var keyboardUp = false
     @FocusState private var composerFocused: Bool
+    @State private var voiceRecorder = VoiceRecorder()
+    @State private var playback = VoicePlaybackController.shared
+    @State private var isRecordingVoice = false
+    @State private var recordingDragOffset: CGFloat = 0
+    @State private var showMicDenied = false
+    @State private var pendingVoiceURL: URL?
+    @State private var pendingVoiceDurationMs: Int = 0
 
     private let bottomID = "chat-bottom"
 
@@ -237,6 +244,26 @@ struct ChatRoomView: View {
                 .environment(appState)
                 .presentationDetents([.medium, .large])
                 .presentationBackground(.clear)
+        }
+        .overlay(alignment: .bottom) {
+            if isRecordingVoice {
+                recordingOverlay
+                    .padding(.horizontal, DS.Metrics.screenHorizontal)
+                    .padding(.bottom, keyboardUp ? 8 : 86)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .alert("Microphone access needed", isPresented: $showMicDenied) {
+            Button("Open Settings") {
+                if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+            }
+            Button("Not now", role: .cancel) {}
+        } message: {
+            Text("StudyRace uses the microphone to record voice messages in chat. You can enable it in Settings.")
+        }
+        .onDisappear {
+            playback.stop()
+            if isRecordingVoice { voiceRecorder.cancel(); isRecordingVoice = false }
         }
     }
 
@@ -393,7 +420,7 @@ struct ChatRoomView: View {
                     Button {
                         openProfile(for: message)
                     } label: {
-                        AvatarView(emoji: message.avatarEmoji, colorHex: message.avatarColor, size: 30)
+                        AvatarView(emoji: message.avatarEmoji, colorHex: message.avatarColor, url: message.avatarURL, size: 30)
                     }
                     .buttonStyle(PressableButtonStyle(scale: 0.92))
                 } else {
@@ -483,6 +510,7 @@ struct ChatRoomView: View {
         }
     }
 
+    @ViewBuilder
     private func bubble(_ message: ChatMessage, maxWidth: CGFloat) -> some View {
         let shape = UnevenRoundedRectangle(
             topLeadingRadius: 22,
@@ -491,60 +519,76 @@ struct ChatRoomView: View {
             topTrailingRadius: 22,
             style: .continuous
         )
-        return VStack(alignment: .leading, spacing: 5) {
-            if let preview = message.replyPreview, !message.isDeleted {
-                HStack(spacing: 6) {
-                    Capsule()
-                        .fill(DS.Colors.lavender)
-                        .frame(width: 3)
-                    Text(preview)
-                        .font(.system(size: 11, weight: .medium, design: .rounded))
-                        .foregroundStyle(message.isMine ? Color(red: 0.24, green: 0.22, blue: 0.38).opacity(0.75) : Color.secondary)
-                        .lineLimit(2)
+        if message.isVoice && !message.isDeleted {
+            VStack(alignment: .leading, spacing: 6) {
+                if let preview = message.replyPreview {
+                    replyPreviewView(preview, isMine: message.isMine)
+                        .padding(.horizontal, 10)
+                        .padding(.top, 8)
                 }
-                .padding(.vertical, 3)
-                .padding(.horizontal, 7)
-                .background {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(Color.white.opacity(message.isMine ? 0.22 : 0.10))
-                }
+                VoiceMessageBubble(message: message, maxWidth: maxWidth, playback: playback)
             }
+            .frame(maxWidth: maxWidth, alignment: message.isMine ? .trailing : .leading)
+        } else {
+            VStack(alignment: .leading, spacing: 5) {
+                if let preview = message.replyPreview, !message.isDeleted {
+                    replyPreviewView(preview, isMine: message.isMine)
+                }
 
-            Text(message.isDeleted ? "This message was deleted" : message.body)
-                .font(DS.font(.body))
-                .italic(message.isDeleted)
-                .foregroundStyle(
-                    message.isMine
-                    ? Color(red: 0.16, green: 0.14, blue: 0.28)
-                    : Color.primary
-                )
-                .multilineTextAlignment(.leading)
-                .fixedSize(horizontal: false, vertical: true)
-                .textSelection(.enabled)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .background {
-            shape.fill(
-                message.isMine
-                ? AnyShapeStyle(DS.Gradients.accent)
-                : AnyShapeStyle(.ultraThinMaterial)
-            )
-            .overlay {
-                shape.stroke(
-                    LinearGradient(
-                        colors: [.white.opacity(message.isMine ? 0.5 : 0.35), .white.opacity(0.08)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    lineWidth: 1
-                )
+                Text(message.isDeleted ? "This message was deleted" : message.body)
+                    .font(DS.font(.body))
+                    .italic(message.isDeleted)
+                    .foregroundStyle(
+                        message.isMine
+                        ? Color(red: 0.16, green: 0.14, blue: 0.28)
+                        : Color.primary
+                    )
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
             }
-            .shadow(color: .black.opacity(0.08), radius: 8, x: 0, y: 4)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background {
+                shape.fill(
+                    message.isMine
+                    ? AnyShapeStyle(DS.Gradients.accent)
+                    : AnyShapeStyle(.ultraThinMaterial)
+                )
+                .overlay {
+                    shape.stroke(
+                        LinearGradient(
+                            colors: [.white.opacity(message.isMine ? 0.5 : 0.35), .white.opacity(0.08)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: 1
+                    )
+                }
+                .shadow(color: .black.opacity(0.08), radius: 8, x: 0, y: 4)
+            }
+            .opacity(message.isPending && !message.isFailed ? 0.72 : 1)
+            .frame(maxWidth: maxWidth, alignment: message.isMine ? .trailing : .leading)
+            .accessibilityLabel("\(message.displayName): \(message.body)")
         }
-        .opacity(message.isPending && !message.isFailed ? 0.72 : 1)
-        .frame(maxWidth: maxWidth, alignment: message.isMine ? .trailing : .leading)
-        .accessibilityLabel("\(message.displayName): \(message.body)")
+    }
+
+    private func replyPreviewView(_ preview: String, isMine: Bool) -> some View {
+        HStack(spacing: 6) {
+            Capsule()
+                .fill(DS.Colors.lavender)
+                .frame(width: 3)
+            Text(preview)
+                .font(.system(size: 11, weight: .medium, design: .rounded))
+                .foregroundStyle(isMine ? Color(red: 0.24, green: 0.22, blue: 0.38).opacity(0.75) : Color.secondary)
+                .lineLimit(2)
+        }
+        .padding(.vertical, 3)
+        .padding(.horizontal, 7)
+        .background {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color.white.opacity(isMine ? 0.22 : 0.10))
+        }
     }
 
     // MARK: Composer
@@ -557,7 +601,7 @@ struct ChatRoomView: View {
                         .foregroundStyle(DS.Colors.lavender)
                     Text(replyTo.displayName)
                         .font(DS.font(.caption, weight: .semibold))
-                    Text(replyTo.body)
+                    Text(replyPreviewText(replyTo))
                         .font(DS.font(.caption))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -588,21 +632,25 @@ struct ChatRoomView: View {
                         }
                     }
 
-                Button {
-                    send()
-                } label: {
-                    ZStack {
-                        Circle()
-                            .fill(isSendDisabled ? AnyShapeStyle(Color.primary.opacity(0.08)) : AnyShapeStyle(DS.Gradients.accent))
-                        Image(systemName: isSending ? "ellipsis" : "arrow.up")
-                            .font(.system(size: 16, weight: .bold, design: .rounded))
-                            .foregroundStyle(isSendDisabled ? Color.secondary : Color(red: 0.16, green: 0.14, blue: 0.28))
+                if isSendDisabled {
+                    micButton
+                } else {
+                    Button {
+                        send()
+                    } label: {
+                        ZStack {
+                            Circle()
+                                .fill(DS.Gradients.accent)
+                            Image(systemName: isSending ? "ellipsis" : "arrow.up")
+                                .font(.system(size: 16, weight: .bold, design: .rounded))
+                                .foregroundStyle(Color(red: 0.16, green: 0.14, blue: 0.28))
+                        }
+                        .frame(width: 42, height: 42)
                     }
-                    .frame(width: 42, height: 42)
+                    .buttonStyle(PressableButtonStyle())
+                    .disabled(isSending)
+                    .accessibilityLabel("Send message")
                 }
-                .buttonStyle(PressableButtonStyle())
-                .disabled(isSendDisabled)
-                .accessibilityLabel("Send message")
             }
             .padding(.leading, 16)
             .padding(.trailing, 7)
@@ -635,6 +683,75 @@ struct ChatRoomView: View {
 
     private var isSendDisabled: Bool {
         text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var micButton: some View {
+        ZStack {
+            Circle()
+                .fill(isRecordingVoice ? DS.Colors.danger.opacity(0.18) : Color.primary.opacity(0.08))
+            Image(systemName: "mic.fill")
+                .font(.system(size: 16, weight: .bold, design: .rounded))
+                .foregroundStyle(isRecordingVoice ? DS.Colors.danger : .secondary)
+        }
+        .frame(width: 42, height: 42)
+        .scaleEffect(isRecordingVoice ? 1.08 : 1.0)
+        .gesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { value in
+                    if !isRecordingVoice {
+                        beginRecording()
+                    }
+                    recordingDragOffset = value.translation.width
+                    if recordingDragOffset < -80 {
+                        cancelRecording()
+                    }
+                }
+                .onEnded { _ in
+                    guard isRecordingVoice else { return }
+                    if recordingDragOffset < -80 {
+                        cancelRecording()
+                    } else {
+                        finishRecordingAndSend()
+                    }
+                    recordingDragOffset = 0
+                }
+        )
+        .accessibilityLabel("Hold to record voice message")
+        .accessibilityHint("Hold to record, release to send, slide left to cancel")
+    }
+
+    private var recordingOverlay: some View {
+        HStack(spacing: 12) {
+            Circle()
+                .fill(DS.Colors.danger)
+                .frame(width: 10, height: 10)
+                .opacity(0.9)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(formatRecordingTime(voiceRecorder.elapsed))
+                    .font(DS.font(.headline, weight: .bold))
+                    .monospacedDigit()
+                Text(recordingDragOffset < -40 ? "Release to cancel" : "Slide left to cancel")
+                    .font(DS.font(.caption2))
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 8)
+            HStack(alignment: .center, spacing: 3) {
+                ForEach(Array(voiceRecorder.levels.enumerated()), id: \.offset) { _, level in
+                    Capsule()
+                        .fill(DS.Colors.lavender.opacity(0.75))
+                        .frame(width: 3, height: max(4, 28 * level))
+                }
+            }
+            .frame(height: 32)
+            .accessibilityHidden(true)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
+        .liquidGlass(in: RoundedRectangle(cornerRadius: 24, style: .continuous), interactive: true)
+        .overlay {
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .stroke(DS.Colors.danger.opacity(recordingDragOffset < -40 ? 0.5 : 0.0), lineWidth: 1)
+        }
     }
 
     // MARK: Data
@@ -689,7 +806,6 @@ struct ChatRoomView: View {
         }
 
         let replyID = replyTo?.id
-        let replyPreview = replyTo?.body
         let profile = appState.currentUser
         let optimistic = ChatMessage(
             id: UUID(),
@@ -699,9 +815,13 @@ struct ChatRoomView: View {
             displayName: profile.displayName,
             avatarEmoji: profile.avatarEmoji,
             avatarColor: profile.avatarColor,
+            avatarURL: profile.avatarURL,
             body: trimmed,
+            kind: .text,
+            audioURL: nil,
+            audioDurationMs: nil,
             replyTo: replyID,
-            replyPreview: replyPreview,
+            replyPreview: replyTo.map { replyPreviewText($0) },
             createdAt: Date(),
             isMine: true,
             isPending: true
@@ -732,6 +852,20 @@ struct ChatRoomView: View {
 
     private func retry(_ message: ChatMessage) {
         guard message.isFailed else { return }
+        if message.isVoice {
+            pending.removeAll { $0.id == message.id }
+            guard let urlString = message.audioURL else { return }
+            let localURL: URL
+            if urlString.hasPrefix("file://"), let url = URL(string: urlString) {
+                localURL = url
+            } else {
+                // Remote URL exists but insert failed - unlikely; just try to resend as text fallback not possible.
+                appState.showToast(.error("Couldn't retry this voice message."))
+                return
+            }
+            sendVoice(url: localURL, durationMs: message.audioDurationMs ?? 0)
+            return
+        }
         pending.removeAll { $0.id == message.id }
         text = message.body
         replyTo = message.replyTo.flatMap { id in messages.first(where: { $0.id == id }) }
@@ -763,6 +897,7 @@ struct ChatRoomView: View {
             displayName: message.displayName,
             avatarEmoji: message.avatarEmoji,
             avatarColor: message.avatarColor,
+            avatarURL: message.avatarURL,
             weeklyGoalHours: 10,
             showOnLeaderboard: true,
             isAdmin: false,
@@ -771,6 +906,110 @@ struct ChatRoomView: View {
         )
         Haptics.selection()
         selectedProfile = profile
+    }
+
+    // MARK: Voice
+    private func beginRecording() {
+        guard !isRecordingVoice else { return }
+        voiceRecorder.onAutoStop = { [self] in
+            if isRecordingVoice { finishRecordingAndSend() }
+        }
+        Task {
+            let started = await voiceRecorder.start()
+            await MainActor.run {
+                if started {
+                    isRecordingVoice = true
+                    recordingDragOffset = 0
+                    Haptics.medium()
+                } else {
+                    if voiceRecorder.state == .denied {
+                        showMicDenied = true
+                    } else {
+                        appState.showToast(.error("Couldn't start recording."))
+                    }
+                }
+            }
+        }
+    }
+
+    private func cancelRecording() {
+        guard isRecordingVoice else { return }
+        voiceRecorder.cancel()
+        isRecordingVoice = false
+        recordingDragOffset = 0
+        Haptics.light()
+    }
+
+    private func finishRecordingAndSend() {
+        guard isRecordingVoice else { return }
+        isRecordingVoice = false
+        recordingDragOffset = 0
+        guard let result = voiceRecorder.stop() else {
+            appState.showToast(.error("Voice message was too short."))
+            Haptics.light()
+            return
+        }
+        Haptics.light()
+        sendVoice(url: result.url, durationMs: result.durationMs)
+    }
+
+    private func sendVoice(url: URL, durationMs: Int) {
+        guard let data = try? Data(contentsOf: url) else {
+            appState.showToast(.error("Couldn't read the recording."))
+            return
+        }
+        let replyID = replyTo?.id
+        let replyPreview = replyTo.map { replyPreviewText($0) }
+        let profile = appState.currentUser
+        let optimistic = ChatMessage(
+            id: UUID(),
+            channelId: channel.id,
+            userId: profile.id,
+            username: profile.username,
+            displayName: profile.displayName,
+            avatarEmoji: profile.avatarEmoji,
+            avatarColor: profile.avatarColor,
+            avatarURL: profile.avatarURL,
+            body: "🎤 Voice message",
+            kind: .voice,
+            audioURL: url.absoluteString,
+            audioDurationMs: durationMs,
+            replyTo: replyID,
+            replyPreview: replyPreview,
+            createdAt: Date(),
+            isMine: true,
+            isPending: true
+        )
+        pending.append(optimistic)
+        replyTo = nil
+        Task {
+            do {
+                _ = try await appState.sendVoiceMessage(channelId: channel.id, audioData: data, durationMs: durationMs, replyTo: replyID)
+                pending.removeAll { $0.id == optimistic.id }
+                try? FileManager.default.removeItem(at: url)
+                await reloadLatest()
+            } catch {
+                if let index = pending.firstIndex(where: { $0.id == optimistic.id }) {
+                    pending[index].isPending = false
+                    pending[index].isFailed = true
+                    // keep local url for retry
+                    pending[index].audioURL = url.absoluteString
+                }
+                Haptics.error()
+                appState.showToast(.error(AppError.from(error).localizedDescription))
+            }
+        }
+    }
+
+    private func formatRecordingTime(_ seconds: TimeInterval) -> String {
+        let total = Int(seconds)
+        return String(format: "%d:%02d", total / 60, total % 60)
+    }
+
+    private func replyPreviewText(_ message: ChatMessage) -> String {
+        if message.isDeleted { return "This message was deleted" }
+        if message.isVoice { return "🎤 Voice message" }
+        return message.body
     }
 
     private func shouldShowDay(_ message: ChatMessage, previous: ChatMessage?) -> Bool {
