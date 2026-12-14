@@ -1,134 +1,254 @@
-# StudyRace (AuraFrameStudio)
+# StudyRace
 
-StudyRace is a calm, cute SwiftUI study-motivation app where you track focus time, race friends on leaderboards, and earn beautiful rank medals.
+**Focus together. Grow gently.**
 
-> Working name in code: **StudyRace**. Cute name idea for the store: **StudySprout**.
+StudyRace is a calm study companion for iPhone. Track focused hours with stopwatch, focus and Pomodoro timers, earn medals as your hours grow, race friends and the global community on server-calculated leaderboards, and meet other studiers in six realtime study rooms.
 
-## What’s included
+Built with SwiftUI and Supabase. No demo data and no fake accounts: every profile, session, message and medal is real.
 
-- Native SwiftUI app (iOS 17+, Swift 5.9+) with MVVM and `@Observable`
-- Calm Liquid Glass-inspired UI (real iOS 26 glass APIs used when available, with material fallback on iOS 17–25)
-- Study timers: Stopwatch, Focus Timer, Pomodoro
-- Local-first session saving with SwiftData + optional Supabase sync
-- Friends, race leaderboard (Daily/Weekly/Monthly/All-Time), race track, nudges
-- Hourly rank medals (Bronze → Legend) drawn fully in SwiftUI
-- Demo Mode with realistic fake data (on by default until Supabase keys are added)
-- Aura Frame Studio splash/loading screen (shows on every cold start)
-- GitHub Actions workflow that builds an unsigned IPA (no Mac/Xcode required)
+---
 
-## Project structure
+## What's inside
 
-```text
-.github/workflows/build-ipa.yml   # GitHub Actions IPA build
-project.yml                       # XcodeGen project spec
-supabase/schema.sql               # Supabase tables, RLS, views, triggers
-StudyRace/
-  App/                            # App entry + root/tab navigation
-  Assets.xcassets/                # App icon, accent color, AuraLogo imageset
-  Core/
-    Design/                       # Design system, mascot, haptics
-    Models/                       # App models + SwiftData local session
-    Services/                     # Config, app state, persistence, notifications, Supabase
-  Features/
-    Splash/                       # Aura Frame Studio loading screen
-    Onboarding/                   # Onboarding + email/password auth
-    Home/                         # Home dashboard
-    Timer/                        # Timer + session summary
-    Leaderboard/                  # Race/leaderboard
-    Friends/                      # Friends, requests, nudges
-    Medals/                       # Medal grid + detail + celebration
-    Profile/                      # Profile, charts, heatmap, settings, About
+| Area | Details |
+| --- | --- |
+| Focus timers | Stopwatch, focus countdown and Pomodoro with breaks, pause/resume, end-and-save, local completion notifications and offline-first session saving. |
+| Medals | Bronze → Silver → Gold → Platinum → Diamond → Master → Legend. One clipped medal face, two-tone ribbon, diagonal shine, hour medals, drag-to-tilt detail. |
+| Leaderboards | Friends and Global scopes, daily / weekly / monthly / all-time periods calculated server-side in the viewer's timezone. |
+| Friends | Username search, requests, presence, weekly totals and study nudges. |
+| Chat | Six study rooms, realtime messages, replies, reports, soft deletes, pagination, unread counts, blocking and per-message profiles. |
+| Versions | Latest/minimum version checks, optional update sheet, force-update block, announcements inbox and admin publishing. |
+| Settings | Appearance, leaderboard visibility, notifications, daily reminder, blocked users, privacy, terms, account deletion and logout. |
+| Offline | Sessions save to SwiftData first and sync to Supabase when the connection returns. |
+
+---
+
+## Requirements
+
+- macOS with **Xcode 26** or newer (deployment target is iOS 17, so the app runs on iOS 17+).
+- [XcodeGen](https://github.com/yonaskolb/XcodeGen): `brew install xcodegen`
+- A [Supabase](https://supabase.com) project.
+- Optional: Python 3 with Pillow to regenerate the app icon.
+
+---
+
+## 1. Create the Supabase backend
+
+1. Create a new Supabase project and wait for it to finish provisioning.
+2. Open **SQL Editor → New query**.
+3. Paste the entire contents of [`supabase/schema.sql`](supabase/schema.sql) and run it once.
+
+The script creates every table, index, constraint, RLS policy, trigger, RPC, realtime publication entry, six study rooms and the initial `1.0.0` version row. It is safe to run again.
+
+It creates:
+
+- `profiles`, `subjects`, `study_sessions`
+- `friendships`, `live_status`, `nudges`
+- `channels`, `messages`, `last_read`, `blocks`, `message_reports`
+- `announcements`, `app_versions`
+- `get_leaderboard(scope, period)`, `get_profile_stats(user_id)`, `delete_my_account()`
+- a new-user trigger that creates a profile, live-status row and six starter subjects
+- row-level security for every table
+
+### Email authentication
+
+1. Go to **Authentication → Providers → Email** and keep Email enabled.
+2. For a quick test, disable **Confirm email**. For production, keep it enabled and configure your SMTP provider under **Authentication → Emails**.
+3. Go to **Authentication → URL Configuration**.
+   - Set **Site URL** to an online URL (not `localhost`). For this app-only setup you can use `https://hesrfdvnmpczmtapypeg.supabase.co`.
+   - Under **Redirect URLs**, add `studyrace://auth-callback` and remove any `http://localhost...` entries.
+   - StudyRace sends password-reset emails with `redirectTo = studyrace://auth-callback`, so the reset link opens the app and shows the “Choose a new password” screen.
+
+### Make yourself an admin
+
+After you create your account in the app, run this once in the SQL editor:
+
+```sql
+update public.profiles
+set is_admin = true
+where lower(username) = lower('YOUR_USERNAME');
 ```
 
-## 1) Supabase setup (optional, for live mode)
+Sign out and back in. The **Admin** row appears in Profile.
 
-Demo Mode works without Supabase. To connect real backend:
+---
 
-1. Create a Supabase project at https://supabase.com.
-2. Open **SQL Editor** in Supabase and run the full contents of [`supabase/schema.sql`](supabase/schema.sql).
-3. In Supabase, go to **Project Settings > API** and copy:
-   - **Project URL**
-   - **anon public** key
-4. Paste them into [`StudyRace/Core/Services/Config.swift`](StudyRace/Core/Services/Config.swift):
+## 2. Connect the app
 
-   ```swift
-   static let supabaseURL = "https://YOUR_PROJECT_ID.supabase.co"
-   static let supabaseAnonKey = "YOUR_SUPABASE_ANON_KEY"
+The project credentials live in [`StudyRace/Core/Config.swift`](StudyRace/Core/Config.swift):
+
+```swift
+static let supabaseURL = "https://YOUR_PROJECT.supabase.co"
+static let supabaseAnonKey = "YOUR_ANON_KEY"
+```
+
+Use the **publishable** (or legacy **anon public**) key from **Project Settings → API keys**. Only client-safe keys belong in the app: Row Level Security protects every table. Never add the `service_role` or `sb_secret_…` key to the app or commit it.
+
+This checkout is already connected to its Supabase project. Server-side credentials (including the secret key and JWKS URL) live in `supabase/.env.local`, which is gitignored; use it only for SQL/admin tooling.
+
+If the placeholders are ever restored, StudyRace shows a friendly setup screen instead of pretending to have data.
+
+---
+
+## 3. Generate and run
+
+```bash
+xcodegen generate
+open StudyRace.xcodeproj
+```
+
+In Xcode:
+
+1. Select the **StudyRace** target → **Signing & Capabilities**.
+2. Choose your team and, if needed, change the bundle identifier from `com.nexora.studyrace`.
+3. Select an iPhone simulator or device and run.
+
+Portrait orientation, background fetch and the background-refresh identifier (`com.nexora.studyrace.refresh`) are already configured in `project.yml` and `StudyRace/Support/Info.plist`.
+
+### Build from the command line
+
+```bash
+xcodebuild \
+  -project StudyRace.xcodeproj \
+  -scheme StudyRace \
+  -sdk iphonesimulator \
+  -destination 'generic/platform=iOS Simulator' \
+  build
+```
+
+---
+
+## 4. How the pieces work
+
+### Sessions and offline sync
+
+`TimerViewModel` keeps time from dates (not tick counters), so pausing and returning from the background stays accurate. Completed sessions are inserted into the local SwiftData store first, then uploaded. Failed uploads show **Offline - will sync** and are retried when the app becomes active, when you pull to refresh, or during a background refresh.
+
+### Leaderboards
+
+Nothing is ranked on the device. `get_leaderboard` reads the caller's timezone from `profiles.timezone`, calculates the period start on the server, filters visible profiles, sums `study_sessions.duration_seconds` and returns positions. Global mode only includes profiles with **Show on leaderboard** enabled. Friends mode includes you and your accepted friends.
+
+### Realtime
+
+Supabase Realtime broadcasts changes for `study_sessions`, `live_status`, `messages`, `announcements`, `app_versions` and `friendships`. StudyRace subscribes once per foreground session and tears the subscription down when sent to the background.
+
+### Version and announcement checks
+
+On launch, on foreground and during background refresh the app fetches the newest `app_versions` row:
+
+- **Update available** → a dismissible sheet and a red Profile badge.
+- **Force update** or installed version below `min_version` → blocking update screen.
+- **Announcements** → inbox with an unread count and a local notification when a new announcement arrives.
+
+There is no APNs dependency. Notifications are local and scheduled only after the user opts in.
+
+### Background refresh
+
+`BGAppRefreshTask` with identifier `com.nexora.studyrace.refresh` syncs offline sessions, checks versions and refreshes announcements. iOS decides the actual schedule; the app requests a run roughly every 15 minutes.
+
+You can simulate a run in Xcode's debugger:
+
+```
+e -l objc -- (void)[[BGTaskScheduler sharedScheduler] _simulateLaunchForTaskWithIdentifier:@"com.nexora.studyrace.refresh"]
+```
+
+---
+
+## 5. Publishing an update
+
+1. Bump the version in `project.yml`:
+
+   ```yaml
+   MARKETING_VERSION: "1.1.0"
+   CURRENT_PROJECT_VERSION: "2"
    ```
 
-5. When both values are real (not placeholders), Demo Mode turns off automatically.
+2. Build and upload the archive to App Store Connect.
+3. In StudyRace, open **Profile → Admin → App version** and publish the new version row (latest version, minimum supported version, release notes, download URL, force-update flag). Alternatively insert it with SQL:
 
-### Supabase notes
-- The schema includes tables, RLS policies, leaderboard views, streak/total-hour functions, and a trigger to create a profile on signup.
-- Realtime publication is enabled for `study_sessions`, `live_status`, `nudges`, and `friendships`.
-- The app uses email + password auth (no Apple Sign-In / no push entitlements for sideload builds).
+   ```sql
+   insert into public.app_versions
+     (latest_version, min_version, release_notes, download_url, force_update)
+   values
+     ('1.1.0', '1.0.0', 'What changed…', 'https://apps.apple.com/app/id0000000000', false);
+   ```
 
-## 2) Add the Aura logo PNG (optional but recommended)
+4. Post an announcement from the same admin screen if the update needs a note in the inbox.
 
-The splash screen already draws the Aura Frame Studio logo in SwiftUI. To use your real PNG logo instead:
+### GitHub release workflow
 
-1. Put your logo file at:
-   `StudyRace/Assets.xcassets/AuraLogo.imageset/`
-2. Name it `AuraLogo.png` (or add @2x/@3x variants) and update `Contents.json` in that folder to reference the filename.
-   - The empty imageset is already created for you.
-3. If `AuraLogo` exists, the app shows it. If not, it shows the built-in SwiftUI logo.
+`.github/workflows/build-ipa.yml`:
 
-## 3) Build the IPA with GitHub Actions (no Xcode / no Mac)
+- builds on `macos-26`, with an automatic `macos-latest` fallback job;
+- selects the newest installed Xcode 26;
+- runs XcodeGen and builds an unsigned IPA;
+- uploads the IPA as a workflow artifact on every push;
+- on a `v*` tag, publishes a GitHub Release with the IPA attached.
 
-This project uses **XcodeGen** (`project.yml`) and a GitHub Actions workflow (`.github/workflows/build-ipa.yml`).
+```bash
+git tag v1.0.0
+git push origin v1.0.0
+```
 
-### Steps
+The workflow only produces an unsigned development IPA. App Store distribution still requires a signed archive from Xcode or a signed CI pipeline with your certificates.
 
-1. Create a new GitHub repository (on GitHub).
-2. Upload this whole project folder to the repo (or push with Git) and make sure the default branch is `main`.
-   - Important files to include: `project.yml`, `.github/workflows/build-ipa.yml`, `StudyRace/`, `supabase/`.
-3. Push to `main` (or open the Actions tab and run the workflow manually with **Run workflow**).
-4. Open the **Actions** tab in GitHub, click the latest **Build IPA** run, and wait for it to turn green.
-5. When it finishes, scroll to **Artifacts** and download **StudyRace-ipa**.
-6. Unzip the artifact — you’ll get `StudyRace.ipa`.
-7. Install `StudyRace.ipa` using **Sideloadly** or **AltStore**:
-   - **Sideloadly (Windows/macOS):** open Sideloadly, connect your iPhone, drag in `StudyRace.ipa`, sign with your Apple ID, and install.
-   - **AltStore:** install AltStore on your device, then open the IPA with AltStore to sideload it.
-8. On iPhone, trust the developer profile if needed: **Settings > General > VPN & Device Management**.
+### App icon
 
-### If the GitHub build fails
+```bash
+python3 tools/make_icon.py
+```
 
-1. Open the failed run in **Actions**.
-2. Click the red **Build unsigned app** step.
-3. Copy the red error text (the lines around `error:`).
-4. Send that error text back to the developer/AI to fix and push an update.
+The script draws a 1024×1024 medal icon with Pillow and falls back to a SwiftUI `ImageRenderer` script if Pillow is unavailable. The output replaces `StudyRace/Assets.xcassets/AppIcon.appiconset/AppIcon.png`.
 
-## 4) Run locally in Xcode (optional, if you have a Mac)
+---
 
-1. Install XcodeGen: `brew install xcodegen`
-2. In the project folder, run: `xcodegen generate`
-3. Open `StudyRace.xcodeproj` in Xcode.
-4. Select the `StudyRace` scheme and an iPhone simulator (or your device).
-5. Press **Run** (⌘R).
+## 6. Troubleshooting
 
-## Sideloading compatibility notes
+| Symptom | Fix |
+| --- | --- |
+| App shows **Connect StudyRace to Supabase** | Replace both placeholders in `Core/Config.swift`; the URL must start with `https://`. |
+| Sign-up succeeds but sign-in says email is not confirmed | Turn off **Confirm email** for development, or click the link sent by Supabase. |
+| No profiles in search or leaderboard | Check that `schema.sql` ran without errors and that you are signed in. Global requires **Show on leaderboard**. |
+| Chat is empty | Confirm the `channels` rows exist. Re-running the schema restores the six seeded rooms. |
+| Realtime does not update | Check **Database → Replication** for the six published tables and ensure the app was foregrounded after sign-in. |
+| Background refresh never runs | Background tasks are discretionary. Verify `BGTaskSchedulerPermittedIdentifiers` and `UIBackgroundModes` exist in the built Info.plist. |
+| Notifications do not appear | Allow notifications in iOS Settings. The app asks gently after sign-in and never requests permission automatically. |
+| Build fails on an older Xcode | Use Xcode 26+. Supabase Swift and the iOS 26 glass code require a current toolchain. |
+| `xcodegen: command not found` | `brew install xcodegen`, then run `xcodegen generate` in the folder containing `project.yml`. |
+| Account deletion fails | Make sure `delete_my_account()` exists and the SQL editor shows no function permission errors. |
 
-- No paid Apple capabilities are required.
-- **Not included** (because they need paid signing/entitlements): Sign in with Apple, Push Notifications (APNs), Live Activities / Dynamic Island.
-- **Included:** local notifications for timer end (permission prompt).
-- iOS 26 Liquid Glass APIs are guarded with `#if compiler(>=6.2)` + `@available` checks and fall back to materials on older SDKs/iOS versions.
+---
 
-## Demo Mode
+## 7. Privacy in one paragraph
 
-- Demo Mode is **ON by default** until real Supabase keys are added in `Config.swift`.
-- It includes a demo profile, realistic friends, fake study sessions, leaderboard/race data, and working local timers/medals.
-- You can sign up/log in with any email/password in Demo Mode.
+StudyRace stores your email for authentication, plus your username, display name, avatar choice, timezone, weekly goal, study sessions and chat messages. Email is never shown to other users. Friends see your weekly totals and live status. The global leaderboard only shows you if you enable **Show on leaderboard**. Blocks hide messages locally and are stored on your account. Deleting your account removes your profile and all related rows through cascading foreign keys.
 
-## Privacy / data behavior
+Read the in-app **Privacy Policy** and **Terms of Service** for the full text.
 
-- Study sessions are saved locally first (SwiftData).
-- In live mode, sessions sync to Supabase (best-effort).
-- Anti-cheat basics: sessions under 1 minute are not counted; sessions are capped at 12 hours; time counts only while a timer is actually running.
+---
 
-## App icon
+## Project layout
 
-The repo includes an `AppIcon.appiconset` placeholder. For a polished icon, add a 1024x1024 PNG to `StudyRace/Assets.xcassets/AppIcon.appiconset/` and reference it in `Contents.json`. Suggested concept: a soft glass medal/cloud on a lavender-to-mint gradient (matching the Aura/StudyRace calm style).
+```
+StudyRace/
+  App/                 App entry point, background refresh, root + tab bar
+  Core/
+    Config.swift       Supabase URL/key + app rules
+    Models/            Codable models and local SwiftData session
+    Services/          Supabase, app state, persistence, notifications
+    Design/            Theme, liquid glass, medals, mascot, haptics
+  Features/
+    Home, Timer, Leaderboard, Chat, Friends,
+    Profile, Medals, Onboarding, Announcements,
+    Admin, Splash
+  Support/Info.plist   Portrait lock, background fetch, BGTask identifier
+  Assets.xcassets      App icon, accent colour, logo
+supabase/schema.sql    Complete, re-runnable backend
+tools/make_icon.py     1024×1024 icon generator
+.github/workflows/     Unsigned IPA + tagged GitHub release
+project.yml            XcodeGen project definition
+```
 
-## License / credit
+---
 
-Still developing • AuraFrameStudio Creation
+Still developing — **AuraFrameStudio Creation**.

@@ -1,33 +1,149 @@
 name: Build IPA
+
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   workflow_dispatch:
+
+concurrency:
+  group: build-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
 jobs:
   build:
-    runs-on: macos-latest
+    name: Build on macOS 26
+    runs-on: macos-26
+    outputs:
+      artifact: StudyRace-ipa-macos-26
     steps:
       - uses: actions/checkout@v4
+
+      - name: Select the newest Xcode 26
+        run: |
+          set -euo pipefail
+          XCODE_APP="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1 || true)"
+          if [ -z "$XCODE_APP" ]; then
+            XCODE_APP="$(ls -d /Applications/Xcode*.app | sort -V | tail -1)"
+          fi
+          sudo xcode-select -s "$XCODE_APP"
+          xcodebuild -version
+
       - name: Install XcodeGen
         run: brew install xcodegen
-      - name: Generate Xcode project
+
+      - name: Generate project
         run: xcodegen generate
+
       - name: Build unsigned app
         run: |
-          xcodebuild -project StudyRace.xcodeproj \
+          set -euo pipefail
+          xcodebuild \
+            -project StudyRace.xcodeproj \
             -scheme StudyRace \
             -configuration Release \
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
             -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
       - name: Package IPA
         run: |
+          set -euo pipefail
           mkdir -p Payload
           cp -R build/Build/Products/Release-iphoneos/StudyRace.app Payload/
-          zip -r StudyRace.ipa Payload
+          zip -qry StudyRace.ipa Payload
+          ls -lh StudyRace.ipa
+
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
-          name: StudyRace-ipa
+          name: StudyRace-ipa-macos-26
           path: StudyRace.ipa
+          retention-days: 14
+
+  fallback:
+    name: Build on latest macOS (fallback)
+    needs: build
+    if: always() && needs.build.result == 'failure'
+    runs-on: macos-latest
+    outputs:
+      artifact: StudyRace-ipa-macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select the newest available Xcode
+        run: |
+          set -euo pipefail
+          XCODE_APP="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1 || true)"
+          if [ -z "$XCODE_APP" ]; then
+            XCODE_APP="$(ls -d /Applications/Xcode*.app | sort -V | tail -1)"
+          fi
+          sudo xcode-select -s "$XCODE_APP"
+          xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate project
+        run: xcodegen generate
+
+      - name: Build unsigned app
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project StudyRace.xcodeproj \
+            -scheme StudyRace \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      - name: Package IPA
+        run: |
+          set -euo pipefail
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/StudyRace.app Payload/
+          zip -qry StudyRace.ipa Payload
+          ls -lh StudyRace.ipa
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: StudyRace-ipa-macos-latest
+          path: StudyRace.ipa
+          retention-days: 14
+
+  release:
+    name: Publish GitHub release
+    needs: [build, fallback]
+    if: |
+      always() &&
+      startsWith(github.ref, 'refs/tags/v') &&
+      (needs.build.result == 'success' || needs.fallback.result == 'success')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download IPA
+        uses: actions/download-artifact@v4
+        with:
+          pattern: StudyRace-ipa-*
+          merge-multiple: true
+          path: dist
+
+      - name: Verify IPA
+        run: test -f dist/StudyRace.ipa
+
+      - name: Create release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/StudyRace.ipa
+          generate_release_notes: true
+          fail_on_unmatched_files: true

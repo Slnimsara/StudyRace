@@ -21,3 +21,7 @@ Package.resolved
 *.dSYM.zip
 *.dSYM
 Payload/
+
+# Supabase secrets (never commit)
+.env.local
+supabase/.env.local

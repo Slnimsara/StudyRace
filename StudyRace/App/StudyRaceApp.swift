@@ -1,23 +1,45 @@
 import SwiftUI
-import SwiftData
+import UIKit
+import UserNotifications
 
 @main
 struct StudyRaceApp: App {
-    @State private var appState = AppState()
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    @State private var appState = AppState.shared
 
     var body: some Scene {
         WindowGroup {
             RootView()
                 .environment(appState)
-                .onAppear {
-                    // Request notification permission gently on first launch; user can also toggle in Settings.
-                    let hasAsked = UserDefaults.standard.bool(forKey: "studyrace.notificationsAsked")
-                    if !hasAsked {
-                        NotificationService.shared.requestPermission()
-                        UserDefaults.standard.set(true, forKey: "studyrace.notificationsAsked")
-                    }
+                .preferredColorScheme(appState.colorScheme)
+                .task {
+                    await appState.bootstrap()
+                }
+                .onOpenURL { url in
+                    Task { await appState.handleAuthCallback(url) }
                 }
         }
-        .modelContainer(PersistenceService.shared.container)
+    }
+}
+
+final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
+    func application(
+        _ application: UIApplication,
+        didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
+    ) -> Bool {
+        BackgroundRefresh.register()
+        UNUserNotificationCenter.current().delegate = self
+        return true
+    }
+
+    func applicationDidEnterBackground(_ application: UIApplication) {
+        BackgroundRefresh.schedule()
+    }
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification
+    ) async -> UNNotificationPresentationOptions {
+        [.banner, .sound]
     }
 }

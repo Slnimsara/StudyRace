@@ -64,6 +64,7 @@ struct MascotView: View {
         .frame(width: size * 1.4, height: size * 1.2)
         .onAppear { startAnimations() }
         .onChange(of: mood) { _, _ in startAnimations() }
+        .task(id: mood) { await blinkLoop() }
         .accessibilityLabel(accessibilityText)
     }
 
@@ -197,19 +198,22 @@ struct MascotView: View {
         } else {
             sparkle = false
         }
-        // Blink loop
-        scheduleBlink()
     }
 
-    private func scheduleBlink() {
+    /// SwiftUI cancels this task when the mascot leaves the screen or the mood
+    /// changes, so no blink timers outlive their view.
+    private func blinkLoop() async {
         guard !reduceMotion, mood != .sleepy, mood != .celebrating else { return }
-        let delay = Double.random(in: 2.0...4.0)
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-            guard mood != .sleepy, mood != .celebrating else { return }
-            withAnimation(.easeInOut(duration: 0.12)) { blink = true }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
+        while !Task.isCancelled {
+            do {
+                try await Task.sleep(for: .seconds(Double.random(in: 2.0...4.0)))
+                guard !Task.isCancelled else { return }
+                withAnimation(.easeInOut(duration: 0.12)) { blink = true }
+                try await Task.sleep(for: .milliseconds(160))
+                guard !Task.isCancelled else { return }
                 withAnimation(.easeInOut(duration: 0.12)) { blink = false }
-                scheduleBlink()
+            } catch {
+                return
             }
         }
     }

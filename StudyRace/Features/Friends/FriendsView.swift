@@ -2,173 +2,246 @@ import SwiftUI
 
 struct FriendsView: View {
     @Environment(AppState.self) private var appState
-    @State private var searchText = ""
-    @State private var requestUsername = ""
-    @State private var showInviteSheet = false
-    @State private var message: String?
-    @State private var appear = false
 
-    var filteredFriends: [Friend] {
-        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return appState.friends }
-        return appState.friends.filter {
-            $0.profile.displayName.lowercased().contains(q) || $0.profile.username.lowercased().contains(q)
-        }
-    }
+    @State private var query = ""
+    @State private var results: [UserProfile] = []
+    @State private var isSearching = false
+    @State private var selectedProfile: UserProfile?
+    @State private var appeared = false
 
     var body: some View {
         ZStack {
             CalmBackground()
             ScrollView(showsIndicators: false) {
-                VStack(spacing: DS.Spacing.lg) {
+                VStack(spacing: DS.Metrics.sectionSpacing) {
                     header
-                    addFriendCard
-                    if !appState.pendingRequests.isEmpty {
+                    searchField
+                    if trimmedQuery.count >= 2 {
+                        searchResults
+                    } else {
                         requestsSection
+                        friendsSection
+                        outgoingSection
                     }
-                    friendsSection
-                    Spacer(minLength: 120)
+                    Spacer(minLength: 8)
                 }
-                .padding(.horizontal, DS.Spacing.md)
-                .padding(.top, DS.Spacing.sm)
+                .padding(.horizontal, DS.Metrics.screenHorizontal)
+                .padding(.top, DS.Metrics.topPadding)
+                .padding(.bottom, DS.Metrics.contentBottomInset)
             }
+            .refreshable { await appState.refreshFriends() }
         }
-        .sheet(isPresented: $showInviteSheet) {
-            inviteSheet
-                .presentationDetents([.medium])
-                .presentationBackground(.ultraThinMaterial)
+        .toolbar(.hidden, for: .navigationBar)
+        .sheet(item: $selectedProfile) { profile in
+            ChatProfileSheet(profile: profile)
+                .environment(appState)
+                .presentationDetents([.medium, .large])
+                .presentationBackground(.clear)
+        }
+        .task(id: query) {
+            await search()
         }
         .onAppear {
-            withAnimation(.spring(response: 0.6, dampingFraction: 0.8)) { appear = true }
+            withAnimation(.spring(response: 0.6, dampingFraction: 0.86)) { appeared = true }
+            Task { await appState.refreshFriends() }
         }
     }
 
+    private var trimmedQuery: String {
+        query.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    // MARK: - Header
     private var header: some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 6) {
+        HStack(alignment: .center) {
+            VStack(alignment: .leading, spacing: 4) {
                 Text("Friends")
-                    .font(DS.font(.largeTitle, weight: .bold))
-                Text("Study together, cheer each other on.")
+                    .font(.system(size: 34, weight: .bold, design: .rounded))
+                Text("\(appState.friends.count) study friend\(appState.friends.count == 1 ? "" : "s")")
                     .font(DS.font(.subheadline))
                     .foregroundStyle(.secondary)
             }
             Spacer()
-            Button {
-                Haptics.light()
-                showInviteSheet = true
-            } label: {
-                Image(systemName: "square.and.arrow.up")
-                    .font(.system(size: 16, weight: .semibold))
-                    .frame(width: 44, height: 44)
-                    .background(.ultraThinMaterial, in: Circle())
-            }
-            .buttonStyle(PressScaleStyle())
-            .accessibilityLabel("Invite friends")
-        }
-    }
-
-    private var addFriendCard: some View {
-        GlassCard {
-            VStack(alignment: .leading, spacing: 12) {
-                Text("Add a friend")
-                    .font(DS.font(.headline, weight: .semibold))
-                Text("Search by username and send a friendly request.")
-                    .font(DS.font(.footnote))
-                    .foregroundStyle(.secondary)
-
-                HStack(spacing: 10) {
-                    HStack(spacing: 8) {
-                        Image(systemName: "magnifyingglass")
-                            .foregroundStyle(.secondary)
-                        TextField("username", text: $requestUsername)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .font(DS.font(.body))
-                    }
-                    .padding(12)
-                    .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.white.opacity(0.12)))
-
-                    GlassButton(title: "Add", icon: "person.badge.plus", kind: .primary, isWide: false) {
-                        let ok = appState.sendFriendRequest(username: requestUsername)
-                        message = ok ? "Request sent! ✨" : "Please enter a username."
-                        if ok { requestUsername = "" }
-                    }
-                }
-
-                if let message {
-                    Text(message)
-                        .font(DS.font(.caption))
-                        .foregroundStyle(DS.Colors.mint)
-                }
+            ZStack {
+                Circle()
+                    .fill(DS.Colors.mint.opacity(0.22))
+                    .frame(width: 48, height: 48)
+                Image(systemName: "person.2.fill")
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(DS.Colors.success)
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private var requestsSection: some View {
+    // MARK: - Search
+    private var searchField: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(.secondary)
+            TextField("Find by username or name", text: $query)
+                .font(DS.font(.body))
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            if isSearching {
+                ProgressView().controlSize(.small)
+            } else if !query.isEmpty {
+                Button {
+                    query = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.secondary)
+                }
+                .accessibilityLabel("Clear search")
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 13)
+        .liquidGlass(in: Capsule(style: .continuous), interactive: true)
+    }
+
+    private var searchResults: some View {
         VStack(alignment: .leading, spacing: 12) {
-            SectionHeader(title: "Friend requests", subtitle: "Say yes to a study buddy")
+            Text("Results")
+                .font(DS.font(.headline, weight: .semibold))
+            if results.isEmpty && !isSearching {
+                GlassCard {
+                    Text("No one found for “\(trimmedQuery)”. Try a username with letters, numbers or underscores.")
+                        .font(DS.font(.footnote))
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            } else {
+                ForEach(results) { profile in
+                    searchRow(profile)
+                }
+            }
+        }
+    }
 
-            ForEach(appState.pendingRequests) { request in
-                GlassCard(cornerRadius: DS.Radius.md, padding: 14) {
-                    HStack(spacing: 12) {
-                        AvatarView(emoji: request.from.avatarEmoji, colorHex: request.from.avatarColor, size: 48)
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(request.from.displayName)
-                                .font(DS.font(.subheadline, weight: .semibold))
-                            Text("@\(request.from.username)")
-                                .font(DS.font(.caption))
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Button {
-                            withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) {
-                                appState.acceptRequest(request)
+    private func searchRow(_ profile: UserProfile) -> some View {
+        let isFriend = appState.isFriend(profile.id)
+        let isPending = appState.outgoingRequests.contains { $0.profile.id == profile.id }
+        return GlassCard(cornerRadius: 24, padding: 14) {
+            HStack(spacing: 12) {
+                AvatarView(emoji: profile.avatarEmoji, colorHex: profile.avatarColor, size: 44)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(profile.displayName)
+                        .font(DS.font(.subheadline, weight: .semibold))
+                        .lineLimit(1)
+                    Text("@\(profile.username)")
+                        .font(DS.font(.caption))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                if isFriend {
+                    Label("Friends", systemImage: "checkmark.circle.fill")
+                        .font(DS.font(.caption2, weight: .semibold))
+                        .foregroundStyle(DS.Colors.success)
+                } else if isPending {
+                    Text("Requested")
+                        .font(DS.font(.caption2, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                } else {
+                    Button {
+                        Haptics.light()
+                        Task {
+                            do {
+                                try await appState.sendFriendRequest(to: profile.id)
+                            } catch {
+                                appState.showToast(.error(AppError.from(error).localizedDescription))
                             }
-                        } label: {
-                            Image(systemName: "checkmark")
-                                .font(.system(size: 14, weight: .bold))
-                                .foregroundStyle(.black.opacity(0.7))
-                                .frame(width: 38, height: 38)
-                                .background(Circle().fill(DS.Colors.mint))
                         }
-                        .buttonStyle(PressScaleStyle())
+                    } label: {
+                        Image(systemName: "person.badge.plus")
+                            .font(.system(size: 15, weight: .semibold))
+                            .frame(width: 38, height: 38)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(PressableButtonStyle())
+                    .liquidGlass(in: Circle(), interactive: true)
+                    .accessibilityLabel("Add \(profile.displayName)")
+                }
+            }
+        }
+    }
 
-                        Button {
-                            withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) {
-                                appState.declineRequest(request)
+    // MARK: - Requests
+    @ViewBuilder
+    private var requestsSection: some View {
+        if !appState.pendingRequests.isEmpty || !appState.outgoingRequests.isEmpty {
+            VStack(alignment: .leading, spacing: 12) {
+                SectionHeader(title: "Requests", subtitle: appState.pendingRequests.isEmpty ? "Waiting for a reply" : "\(appState.pendingRequests.count) waiting for you")
+                ForEach(appState.pendingRequests) { request in
+                    GlassCard(cornerRadius: 24, padding: 14) {
+                        HStack(spacing: 12) {
+                            Button {
+                                selectedProfile = request.profile
+                            } label: {
+                                AvatarView(emoji: request.profile.avatarEmoji, colorHex: request.profile.avatarColor, size: 44)
                             }
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 14, weight: .bold))
-                                .foregroundStyle(.primary)
-                                .frame(width: 38, height: 38)
-                                .background(Circle().fill(Color.white.opacity(0.18)))
+                            .buttonStyle(PressableButtonStyle(scale: 0.94))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(request.profile.displayName)
+                                    .font(DS.font(.subheadline, weight: .semibold))
+                                Text("@\(request.profile.username) wants to study together")
+                                    .font(DS.font(.caption))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 0)
+                            HStack(spacing: 6) {
+                                Button {
+                                    Task { await appState.respond(to: request, accept: false) }
+                                } label: {
+                                    Image(systemName: "xmark")
+                                        .font(.system(size: 13, weight: .bold))
+                                        .frame(width: 34, height: 34)
+                                        .contentShape(Circle())
+                                }
+                                .buttonStyle(PressableButtonStyle())
+                                .liquidGlass(in: Circle(), interactive: true)
+                                .accessibilityLabel("Decline request")
+
+                                Button {
+                                    Task { await appState.respond(to: request, accept: true) }
+                                } label: {
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: 13, weight: .bold))
+                                        .foregroundStyle(Color(red: 0.16, green: 0.14, blue: 0.26))
+                                        .frame(width: 34, height: 34)
+                                        .background(Circle().fill(DS.Gradients.fresh))
+                                        .contentShape(Circle())
+                                }
+                                .buttonStyle(PressableButtonStyle())
+                                .accessibilityLabel("Accept request")
+                            }
                         }
-                        .buttonStyle(PressScaleStyle())
                     }
                 }
             }
         }
     }
 
+    // MARK: - Friends
     private var friendsSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            SectionHeader(title: "Your friends", subtitle: "See who's studying now")
-
-            GlassCard(cornerRadius: DS.Radius.md, padding: 10) {
-                HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass")
-                        .foregroundStyle(.secondary)
-                    TextField("Search friends", text: $searchText)
-                        .font(DS.font(.body))
+            SectionHeader(
+                title: "Your circle",
+                subtitle: appState.friends.isEmpty ? "Add friends to race together" : "Tap a friend to see their medal"
+            )
+            if appState.friends.isEmpty {
+                GlassCard(cornerRadius: DS.Radius.largeCard) {
+                    EmptyStateView(
+                        title: "A quiet circle",
+                        message: "Search a username above and send your first friend request.",
+                        icon: "person.badge.plus",
+                        mascotMood: .idle
+                    )
                 }
-                .padding(8)
-            }
-
-            if filteredFriends.isEmpty {
-                EmptyStateView(title: "No friends found", message: "Try a different name, or invite someone to race with you.")
             } else {
-                ForEach(filteredFriends) { friend in
+                ForEach(appState.friends) { friend in
                     friendRow(friend)
                 }
             }
@@ -176,96 +249,115 @@ struct FriendsView: View {
     }
 
     private func friendRow(_ friend: Friend) -> some View {
-        GlassCard(cornerRadius: DS.Radius.md, padding: 14) {
+        GlassCard(cornerRadius: 24, padding: 14, interactive: true) {
             HStack(spacing: 12) {
-                AvatarView(emoji: friend.profile.avatarEmoji, colorHex: friend.profile.avatarColor, size: 50)
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 6) {
-                        Text(friend.profile.displayName)
-                            .font(DS.font(.subheadline, weight: .semibold))
+                Button {
+                    selectedProfile = friend.profile
+                } label: {
+                    ZStack(alignment: .bottomTrailing) {
+                        AvatarView(emoji: friend.profile.avatarEmoji, colorHex: friend.profile.avatarColor, size: 46)
                         if friend.isStudying {
-                            HStack(spacing: 4) {
-                                Circle().fill(DS.Colors.success).frame(width: 7, height: 7)
-                                Text("Studying now")
-                            }
-                            .font(.system(size: 10, weight: .semibold, design: .rounded))
-                            .foregroundStyle(DS.Colors.success)
-                        } else {
-                            Text("Offline")
-                                .font(.system(size: 10, weight: .medium, design: .rounded))
-                                .foregroundStyle(.secondary)
+                            Circle()
+                                .fill(DS.Colors.success)
+                                .frame(width: 11, height: 11)
+                                .overlay(Circle().stroke(.white, lineWidth: 2))
                         }
                     }
-                    Text(friend.isStudying ? "\(friend.studyingSubject ?? "Studying") • \(formatDuration(seconds: friend.totalSecondsThisWeek)) this week" : "\(formatDuration(seconds: friend.totalSecondsThisWeek)) this week")
-                        .font(DS.font(.caption))
-                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(PressableButtonStyle(scale: 0.94))
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(friend.profile.displayName)
+                        .font(DS.font(.subheadline, weight: .semibold))
                         .lineLimit(1)
+                    if friend.isStudying {
+                        Text("Studying \(friend.studyingSubject ?? "")")
+                            .font(DS.font(.caption))
+                            .foregroundStyle(DS.Colors.success)
+                            .lineLimit(1)
+                    } else {
+                        Text(friend.totalSecondsThisWeek == 0 ? "Ready to race this week" : "\(formatDuration(seconds: friend.totalSecondsThisWeek)) this week")
+                            .font(DS.font(.caption))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
                 }
-                Spacer()
-                Button {
-                    appState.nudge(friend: friend)
-                    message = "Nudge sent to \(friend.profile.displayName) 💫"
-                } label: {
-                    Text("Nudge")
-                        .font(DS.font(.caption, weight: .semibold))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .background(Capsule().fill(DS.Colors.peach.opacity(0.35)))
-                        .overlay(Capsule().stroke(DS.Colors.peach.opacity(0.6), lineWidth: 1))
+
+                Spacer(minLength: 4)
+
+                VStack(alignment: .trailing, spacing: 4) {
+                    MedalView(
+                        tier: MedalTier.tier(forTotalHours: Double(friend.totalSecondsThisWeek) / 3600.0),
+                        size: 20,
+                        animated: false
+                    )
+                    .frame(width: 28, height: 28)
+                    Button {
+                        Task { await appState.sendNudge(to: friend.profile.id) }
+                    } label: {
+                        Image(systemName: "hand.wave.fill")
+                            .font(.system(size: 13, weight: .semibold))
+                            .frame(width: 32, height: 32)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(PressableButtonStyle())
+                    .liquidGlass(in: Circle(), interactive: true)
+                    .accessibilityLabel("Send a nudge to \(friend.profile.displayName)")
                 }
-                .buttonStyle(PressScaleStyle())
-                .accessibilityLabel("Nudge \(friend.profile.displayName)")
             }
         }
     }
 
-    private var inviteSheet: some View {
-        ZStack {
-            CalmBackground()
-            VStack(spacing: DS.Spacing.lg) {
-                Capsule().fill(Color.secondary.opacity(0.3)).frame(width: 44, height: 5).padding(.top, 10)
-                MascotView(mood: .celebrating, size: 110)
-                Text("Invite a study buddy")
-                    .font(DS.font(.title2, weight: .bold))
-                Text("Racing with friends makes studying feel lighter.")
-                    .font(DS.font(.subheadline))
+    // MARK: - Outgoing
+    @ViewBuilder
+    private var outgoingSection: some View {
+        if !appState.outgoingRequests.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Sent requests")
+                    .font(DS.font(.caption, weight: .semibold))
                     .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-
-                GlassCard {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Your invite link")
-                            .font(DS.font(.caption, weight: .semibold))
+                ForEach(appState.outgoingRequests) { request in
+                    HStack(spacing: 10) {
+                        AvatarView(emoji: request.profile.avatarEmoji, colorHex: request.profile.avatarColor, size: 30)
+                        Text(request.profile.displayName)
+                            .font(DS.font(.caption, weight: .medium))
+                        Spacer()
+                        Text("Pending")
+                            .font(DS.font(.caption2))
                             .foregroundStyle(.secondary)
-                        Text("https://studyrace.app/invite/\(appState.currentUser.username)")
-                            .font(DS.font(.footnote))
-                            .textSelection(.enabled)
                     }
+                    .padding(.horizontal, 8)
                 }
-
-                if let inviteURL = URL(string: "https://studyrace.app/invite/\(appState.currentUser.username)") {
-                    ShareLink(item: inviteURL) {
-                        HStack {
-                            Image(systemName: "paperplane.fill")
-                            Text("Share invite")
-                                .font(DS.font(.headline, weight: .semibold))
-                        }
-                        .foregroundStyle(Color(red: 0.18, green: 0.16, blue: 0.30))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 16)
-                        .background(Capsule().fill(DS.Gradients.accent))
-                    }
-                
-                }
-
-                Spacer()
             }
-            .padding(DS.Spacing.lg)
         }
+    }
+
+    private func search() async {
+        let clean = trimmedQuery
+        guard clean.count >= 2 else {
+            results = []
+            isSearching = false
+            return
+        }
+        try? await Task.sleep(for: .milliseconds(350))
+        guard !Task.isCancelled else { return }
+        isSearching = true
+        do {
+            let found = try await appState.searchPeople(clean)
+            guard !Task.isCancelled else { return }
+            results = found
+        } catch {
+            if !Task.isCancelled {
+                appState.showToast(.error(AppError.from(error).localizedDescription))
+            }
+        }
+        isSearching = false
     }
 }
 
 #Preview {
-    FriendsView()
-        .environment(AppState())
+    NavigationStack {
+        FriendsView()
+            .environment(AppState.shared)
+    }
 }
