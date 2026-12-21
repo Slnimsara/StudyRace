@@ -7,6 +7,7 @@ struct HomeView: View {
     @State private var showAnnouncements = false
     @State private var showMedals = false
     @State private var showNotificationsPrompt = false
+    @State private var showHistory = false
     @State private var appeared = false
     @Namespace private var homeNamespace
 
@@ -24,6 +25,7 @@ struct HomeView: View {
                     todayMedalsCard
                     weeklyGoalCard
                     racePreviewCard
+                    historyCard
                     recentSessionsCard
                     if !appState.hasAskedForNotifications() {
                         notificationsCard
@@ -43,6 +45,10 @@ struct HomeView: View {
         }
         .sheet(isPresented: $showAnnouncements) {
             AnnouncementsView()
+                .environment(appState)
+        }
+        .sheet(isPresented: $showHistory) {
+            HistorySheet()
                 .environment(appState)
         }
         .sheet(isPresented: $showMedals) {
@@ -391,6 +397,36 @@ struct HomeView: View {
         .animation(.spring(response: 0.48, dampingFraction: 0.84), value: appState.leaderboard)
         .scrollTransition(.interactive, axis: .vertical) { content, phase in
             content.opacity(phase.isIdentity ? 1 : 0.72).offset(y: phase.isIdentity ? 0 : 10)
+        }
+    }
+
+    // MARK: - History
+    private var historyCard: some View {
+        GlassCard(cornerRadius: DS.Radius.card, padding: 16, interactive: true) {
+            Button {
+                Haptics.selection()
+                showHistory = true
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "chart.bar.xaxis")
+                        .font(.system(size: 20, weight: .semibold))
+                        .foregroundStyle(DS.Colors.lavender)
+                        .frame(width: 38, height: 38)
+                        .background(Circle().fill(DS.Colors.lavender.opacity(0.14)))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("History")
+                            .font(DS.font(.headline, weight: .semibold))
+                        Text("Totals, charts and past sessions")
+                            .font(DS.font(.caption))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .buttonStyle(.plain)
         }
     }
 

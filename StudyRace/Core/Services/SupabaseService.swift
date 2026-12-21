@@ -13,6 +13,8 @@ struct ProfileRow: Decodable {
     let show_on_leaderboard: Bool
     let is_admin: Bool?
     let timezone: String?
+    let rules_accepted_version: Int?
+    let rules_accepted_at: Date?
     let created_at: Date
 
     var model: UserProfile {
@@ -27,6 +29,8 @@ struct ProfileRow: Decodable {
             showOnLeaderboard: show_on_leaderboard,
             isAdmin: is_admin ?? false,
             timezone: timezone ?? TimeZone.current.identifier,
+            rulesAcceptedVersion: rules_accepted_version ?? 0,
+            rulesAcceptedAt: rules_accepted_at,
             createdAt: created_at
         )
     }
@@ -177,6 +181,31 @@ private struct ProfileAvatarPayload: Encodable {
     }
 
     enum CodingKeys: String, CodingKey { case avatar_url }
+}
+
+private struct RulesAcceptancePayload: Encodable {
+    let rules_accepted_version: Int
+    let rules_accepted_at: Date
+}
+
+struct FeedbackRow: Decodable {
+    let id: UUID
+    let user_id: UUID
+    let category: String
+    let message: String
+    let rating: Int?
+    let platform: String
+    let app_version: String?
+    let created_at: Date
+}
+
+private struct FeedbackInsert: Encodable {
+    let user_id: UUID
+    let category: String
+    let message: String
+    let rating: Int?
+    let platform: String
+    let app_version: String?
 }
 
 private struct FriendshipInsert: Encodable {
@@ -372,6 +401,16 @@ final class SupabaseService {
             .execute()
     }
 
+    func acceptCommunityRules(version: Int) async throws {
+        guard let me = currentUserId else { throw AppError.notSignedIn }
+        let client = try requireClient()
+        let payload = RulesAcceptancePayload(rules_accepted_version: version, rules_accepted_at: Date())
+        try await client.from("profiles")
+            .update(payload)
+            .eq("id", value: me.uuidString)
+            .execute()
+    }
+
     func updateAvatarURL(_ url: String?) async throws {
         guard let me = currentUserId else { throw AppError.notSignedIn }
         let client = try requireClient()
@@ -507,6 +546,26 @@ final class SupabaseService {
         )
         try await client.from("study_sessions")
             .upsert(payload, onConflict: "id", ignoreDuplicates: true)
+            .execute()
+    }
+
+    /// Upserts a running/completed session checkpoint. Unlike uploadSession this updates
+    /// the row when it already exists so elapsed time can be synced while running.
+    func upsertSessionCheckpoint(_ session: StudySession) async throws {
+        let client = try requireClient()
+        let payload = SessionInsert(
+            id: session.id,
+            user_id: session.userId,
+            subject_id: session.subjectId,
+            subject_name: session.subjectName,
+            subject_emoji: session.subjectEmoji,
+            started_at: session.startedAt,
+            ended_at: session.endedAt,
+            duration_seconds: session.durationSeconds,
+            mode: session.mode.rawValue
+        )
+        try await client.from("study_sessions")
+            .upsert(payload, onConflict: "id")
             .execute()
     }
 
@@ -733,6 +792,43 @@ final class SupabaseService {
     func deleteMessageAsAdmin(id: UUID) async throws {
         let client = try requireClient()
         try await client.from("messages").delete().eq("id", value: id.uuidString).execute()
+    }
+
+    // MARK: - Feedback
+    func submitFeedback(category: FeedbackCategory, message: String, rating: Int?, platform: String, appVersion: String) async throws {
+        guard let me = currentUserId else { throw AppError.notSignedIn }
+        let client = try requireClient()
+        let payload = FeedbackInsert(
+            user_id: me,
+            category: category.rawValue,
+            message: message,
+            rating: rating,
+            platform: platform,
+            app_version: appVersion
+        )
+        try await client.from("feedback").insert(payload).execute()
+    }
+
+    func fetchFeedback(limit: Int = 100) async throws -> [FeedbackItem] {
+        let client = try requireClient()
+        let rows: [FeedbackRow] = try await client.from("feedback")
+            .select()
+            .order("created_at", ascending: false)
+            .limit(limit)
+            .execute()
+            .value
+        return rows.map {
+            FeedbackItem(
+                id: $0.id,
+                userId: $0.user_id,
+                category: FeedbackCategory(rawValue: $0.category) ?? .other,
+                message: $0.message,
+                rating: $0.rating,
+                platform: $0.platform,
+                appVersion: $0.app_version,
+                createdAt: $0.created_at
+            )
+        }
     }
 
     // MARK: - Chat

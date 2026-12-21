@@ -46,6 +46,32 @@ final class PersistenceService {
         }
     }
 
+    /// Inserts or updates a session by id. Used for running-session checkpoints.
+    func upsertSession(_ session: StudySession, synced: Bool = false) {
+        guard let context else { return }
+        let descriptor = FetchDescriptor<LocalSession>(
+            predicate: #Predicate { $0.id == session.id }
+        )
+        do {
+            if let existing = try context.fetch(descriptor).first {
+                existing.userId = session.userId
+                existing.subjectId = session.subjectId
+                existing.subjectName = session.subjectName
+                existing.subjectEmoji = session.subjectEmoji
+                existing.startedAt = session.startedAt
+                existing.endedAt = session.endedAt
+                existing.durationSeconds = session.durationSeconds
+                existing.modeRaw = session.mode.rawValue
+                existing.isSynced = synced
+            } else {
+                context.insert(LocalSession.from(session, isSynced: synced))
+            }
+            try context.save()
+        } catch {
+            Log.error("Failed to upsert local session: \(error.localizedDescription)")
+        }
+    }
+
     func insertIfMissing(_ sessions: [StudySession]) {
         guard let context else { return }
         let existing: [LocalSession]

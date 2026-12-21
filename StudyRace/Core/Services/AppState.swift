@@ -27,6 +27,12 @@ final class AppState {
     var isRefreshing = false
     var messagesRevision = 0
     private(set) var pendingSyncCount = 0
+    private(set) var feedbackItems: [FeedbackItem] = []
+    private(set) var isLoadingFeedback = false
+    var lastFeedbackAt: Date? {
+        get { defaults.object(forKey: Keys.lastFeedbackAt) as? Date }
+        set { defaults.set(newValue, forKey: Keys.lastFeedbackAt) }
+    }
 
     var latestVersion: AppVersionInfo?
     var updateSheetDismissedForVersion: String?
@@ -101,6 +107,7 @@ final class AppState {
         static let timezone = "studyrace.lastSyncedTimezone"
         static let profileCache = "studyrace.cachedProfile"
         static let performanceMode = "studyrace.performanceMode"
+        static let lastFeedbackAt = "studyrace.lastFeedbackAt"
     }
 
     private init() {
@@ -159,8 +166,28 @@ final class AppState {
         channelSummaries.reduce(0) { $0 + $1.unreadCount }
     }
 
+    /// Sessions merged with the currently running timer (live), so totals update everywhere.
+    var sessionsForDisplay: [StudySession] {
+        var base = sessions
+        guard let live = TimerStore.shared.liveSessionSnapshot() else { return base }
+        if let idx = base.firstIndex(where: { $0.id == live.id }) {
+            base[idx] = live
+        } else {
+            base.insert(live, at: 0)
+        }
+        return base.sorted { $0.startedAt > $1.startedAt }
+    }
+
     var totalSecondsAllTime: Int {
-        max(sessions.reduce(0) { $0 + $1.durationSeconds }, serverAllTimeSeconds)
+        let local = sessionsForDisplay.reduce(0) { $0 + $1.durationSeconds }
+        // If server total is higher (other devices) use it, but also ensure running session's
+        // unsynced delta isn't lost.
+        let runningExtra: Int = {
+            guard let live = TimerStore.shared.liveSessionSnapshot() else { return 0 }
+            let saved = sessions.first(where: { $0.id == live.id })?.durationSeconds ?? 0
+            return max(live.durationSeconds - saved, 0)
+        }()
+        return max(local, serverAllTimeSeconds + runningExtra)
     }
 
     var totalHoursAllTime: Double { Double(totalSecondsAllTime) / 3600.0 }
@@ -169,13 +196,13 @@ final class AppState {
 
     var totalSecondsToday: Int {
         let start = Calendar.current.startOfDay(for: Date())
-        return sessions.filter { $0.startedAt >= start }.reduce(0) { $0 + $1.durationSeconds }
+        return sessionsForDisplay.filter { $0.startedAt >= start }.reduce(0) { $0 + $1.durationSeconds }
     }
 
     var totalSecondsThisWeek: Int {
         let calendar = Calendar.current
         guard let start = calendar.dateInterval(of: .weekOfYear, for: Date())?.start else { return 0 }
-        return sessions.filter { $0.startedAt >= start }.reduce(0) { $0 + $1.durationSeconds }
+        return sessionsForDisplay.filter { $0.startedAt >= start }.reduce(0) { $0 + $1.durationSeconds }
     }
 
     var todayHours: Int { totalSecondsToday / 3600 }
@@ -286,6 +313,7 @@ final class AppState {
             await syncTimezoneIfNeeded(fetched)
             await refreshAll()
             await setupRealtime()
+            await TimerStore.shared.restoreOnLaunchOrForeground()
         } catch {
             Log.error("Profile load failed: \(error.localizedDescription)")
             // A stored session should survive temporary connectivity loss. Only
@@ -295,6 +323,7 @@ final class AppState {
                 isSignedIn = true
                 knownProfiles[cached.id] = cached
                 await refreshAll()
+                await TimerStore.shared.restoreOnLaunchOrForeground()
                 showToast(.error("Offline - showing saved data.", icon: "icloud.slash"))
                 return
             }
@@ -507,6 +536,7 @@ final class AppState {
     func handleForeground() async {
         isOffline = !network.isOnline
         guard isSignedIn else { return }
+        await TimerStore.shared.handleBecameActive()
         await refreshAll()
         await teardownRealtime()
         await setupRealtime()
@@ -514,7 +544,8 @@ final class AppState {
     }
 
     func handleBackground() {
-        NotificationService.shared.cancelTimerEnd(identifier: "timer-end")
+        // Don't cancel the timer-end notification here; the running timer owns it.
+        Task { await TimerStore.shared.handleEnteredBackground() }
         Task { await teardownRealtime() }
         Task { await scheduleBackgroundRefresh() }
     }
@@ -533,6 +564,63 @@ final class AppState {
         await checkForUpdates()
         await loadAnnouncements()
         await scheduleBackgroundRefresh()
+    }
+
+    // MARK: - Rules
+    var needsRulesAcceptance: Bool {
+        guard isSignedIn, let profile else { return false }
+        return profile.rulesAcceptedVersion < CommunityRules.version
+    }
+
+    func acceptCommunityRules() async {
+        do {
+            try await supabase.acceptCommunityRules(version: CommunityRules.version)
+            if var p = profile {
+                p.rulesAcceptedVersion = CommunityRules.version
+                p.rulesAcceptedAt = Date()
+                profile = p
+                knownProfiles[p.id] = p
+                cacheProfile(p)
+            }
+            showToast(.success("Welcome to StudyRace.", icon: "heart.fill"))
+        } catch {
+            showToast(.error(AppError.from(error).localizedDescription))
+        }
+    }
+
+    func declineCommunityRules() async {
+        await signOut()
+    }
+
+    // MARK: - Feedback
+    func submitFeedback(category: FeedbackCategory, message: String, rating: Int?) async throws {
+        let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 3, trimmed.count <= 1000 else {
+            throw AppError.validation("Feedback must be between 3 and 1000 characters.")
+        }
+        if let last = lastFeedbackAt, Date().timeIntervalSince(last) < 60 {
+            throw AppError.validation("Please wait a minute before sending more feedback.")
+        }
+        try await supabase.submitFeedback(
+            category: category,
+            message: trimmed,
+            rating: rating,
+            platform: "ios",
+            appVersion: Config.appVersion
+        )
+        lastFeedbackAt = Date()
+    }
+
+    func loadFeedbackInbox() async {
+        guard isAdmin else { return }
+        isLoadingFeedback = true
+        defer { isLoadingFeedback = false }
+        do {
+            feedbackItems = try await supabase.fetchFeedback(limit: 100)
+        } catch {
+            Log.error("Feedback load failed: \(error.localizedDescription)")
+            showToast(.error(AppError.from(error).localizedDescription))
+        }
     }
 
     // MARK: - Profile and subjects
@@ -741,6 +829,21 @@ final class AppState {
             pendingSyncCount = persistence.allPendingCount()
             Log.info("Synced \(synced.count) offline session(s).")
         }
+    }
+
+    func refreshAfterSessionSave() async {
+        guard let userId = currentUserId else { return }
+        await syncPendingSessions()
+        pendingSyncCount = persistence.allPendingCount()
+        await loadSessions(userId: userId)
+        await loadLeaderboard(scope: leaderboardScope, period: leaderboardPeriod, animated: true)
+        await loadFriends()
+    }
+
+    func refreshTotalsLight() async {
+        guard let userId = currentUserId else { return }
+        sessions = persistence.fetchSessions(for: userId)
+        pendingSyncCount = persistence.allPendingCount()
     }
 
     // MARK: - Live status

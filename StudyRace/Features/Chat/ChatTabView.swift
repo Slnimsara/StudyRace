@@ -193,6 +193,7 @@ struct ChatRoomView: View {
     @State private var showMicDenied = false
     @State private var pendingVoiceURL: URL?
     @State private var pendingVoiceDurationMs: Int = 0
+    @State private var showRulesBanner = !UserDefaults.standard.bool(forKey: "studyrace.chatRulesBannerSeen")
 
     private let bottomID = "chat-bottom"
 
@@ -205,6 +206,32 @@ struct ChatRoomView: View {
             CalmBackground()
             VStack(spacing: 0) {
                 header
+                if showRulesBanner {
+                    HStack(spacing: 10) {
+                        Image(systemName: "heart.fill")
+                            .foregroundStyle(DS.Colors.lavender)
+                        Text("Be kind. No inappropriate photos or fights.")
+                            .font(DS.font(.caption, weight: .medium))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button {
+                            withAnimation(.easeOut(duration: 0.2)) { showRulesBanner = false }
+                            UserDefaults.standard.set(true, forKey: "studyrace.chatRulesBannerSeen")
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(.secondary)
+                                .padding(6)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .liquidGlass(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .padding(.horizontal, DS.Metrics.screenHorizontal)
+                    .padding(.bottom, 6)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                }
                 GeometryReader { geo in
                     messagesList(width: geo.size.width)
                 }
@@ -902,6 +929,8 @@ struct ChatRoomView: View {
             showOnLeaderboard: true,
             isAdmin: false,
             timezone: TimeZone.current.identifier,
+            rulesAcceptedVersion: 0,
+            rulesAcceptedAt: nil,
             createdAt: Date()
         )
         Haptics.selection()

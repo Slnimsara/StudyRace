@@ -22,6 +22,9 @@ struct RootView: View {
                 OnboardingView()
             } else if appState.forceUpdateRequired, let version = appState.latestVersion {
                 ForcedUpdateView(version: version)
+            } else if appState.needsRulesAcceptance {
+                CommunityRulesView(mode: .gate)
+                    .transition(.opacity)
             } else {
                 MainTabView(keyboardHeight: keyboardHeight)
             }
@@ -105,6 +108,9 @@ struct RootView: View {
 struct MainTabView: View {
     @Environment(AppState.self) private var appState
     let keyboardHeight: CGFloat
+    @State private var showTimer = false
+    @State private var timerTick = Date()
+    private let ticker = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -125,24 +131,104 @@ struct MainTabView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .transition(.opacity)
 
-            if !appState.hideTabBar && keyboardHeight == 0 {
-                LiquidBubbleTabBar(
-                    selected: Binding(
-                        get: { appState.selectedTab },
-                        set: { newValue in
-                            guard newValue != appState.selectedTab else { return }
-                            appState.selectedTab = newValue
+            VStack(spacing: 10) {
+                if TimerStore.shared.isActive && !appState.hideTabBar && keyboardHeight == 0 {
+                    MiniTimerPill(
+                        now: timerTick,
+                        onTap: { showTimer = true },
+                        onToggle: {
+                            let store = TimerStore.shared
+                            if store.isRunning {
+                                store.pause()
+                            } else {
+                                store.resume()
+                            }
                         }
-                    ),
-                    chatBadge: appState.unreadChatTotal,
-                    profileBadge: appState.isUpdateAvailable
-                )
-                .transition(.move(edge: .bottom).combined(with: .opacity).combined(with: .scale(scale: 0.94)))
-                .zIndex(5)
+                    )
+                    .padding(.horizontal, 20)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+
+                if !appState.hideTabBar && keyboardHeight == 0 {
+                    LiquidBubbleTabBar(
+                        selected: Binding(
+                            get: { appState.selectedTab },
+                            set: { newValue in
+                                guard newValue != appState.selectedTab else { return }
+                                appState.selectedTab = newValue
+                            }
+                        ),
+                        chatBadge: appState.unreadChatTotal,
+                        profileBadge: appState.isUpdateAvailable
+                    )
+                    .transition(.move(edge: .bottom).combined(with: .opacity).combined(with: .scale(scale: 0.94)))
+                }
             }
+            .zIndex(5)
         }
         .animation(.spring(response: 0.45, dampingFraction: 0.88), value: appState.hideTabBar)
         .animation(.spring(response: 0.35, dampingFraction: 0.9), value: keyboardHeight == 0)
+        .animation(.spring(response: 0.4, dampingFraction: 0.86), value: TimerStore.shared.isActive)
+        .onReceive(ticker) { now in
+            timerTick = now
+            _ = TimerStore.shared.tickNow
+        }
+        .fullScreenCover(isPresented: $showTimer) {
+            TimerView()
+                .environment(appState)
+        }
+    }
+}
+
+struct MiniTimerPill: View {
+    let now: Date
+    let onTap: () -> Void
+    let onToggle: () -> Void
+
+    private var store: TimerStore { .shared }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Button(action: onTap) {
+                HStack(spacing: 10) {
+                    Text(store.subjectEmoji)
+                        .font(.system(size: 16))
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(store.isBreak ? "Break" : "Studying")
+                            .font(DS.font(.caption2, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                        Text(displayTime)
+                            .font(.system(size: 15, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(.primary)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Button(action: onToggle) {
+                Image(systemName: store.isRunning ? "pause.fill" : "play.fill")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(DS.Colors.lavender)
+                    .frame(width: 34, height: 34)
+                    .background(Circle().fill(DS.Colors.lavender.opacity(0.16)))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(store.isRunning ? "Pause timer" : "Resume timer")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .liquidGlass(in: Capsule(style: .continuous), interactive: true)
+        .shadow(color: .black.opacity(0.06), radius: 10, x: 0, y: 6)
+        .accessibilityElement(children: .contain)
+    }
+
+    private var displayTime: String {
+        // Use store's computed value; tickNow is driven by timer.
+        _ = now
+        return store.formattedTime
     }
 }
 

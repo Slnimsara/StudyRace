@@ -3,11 +3,17 @@ import SwiftUI
 struct TimerView: View {
     @Environment(AppState.self) private var appState
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    @State private var viewModel = TimerViewModel()
+    @State private var selectedMode: TimerMode = .focus
+    @State private var focusMinutes: Int = 25
+    @State private var selectedSubject: StudySubject?
     @State private var showEndConfirmation = false
+    @State private var showHistory = false
+    @State private var now = Date()
+    private let ticker = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
     @Namespace private var modeNamespace
+
+    private var store: TimerStore { .shared }
 
     var body: some View {
         ZStack {
@@ -20,6 +26,7 @@ struct TimerView: View {
                     timerHero
                     subjectAndPresets
                     controls
+                    historyCard
                     Spacer(minLength: 16)
                 }
                 .padding(.horizontal, DS.Metrics.screenHorizontal)
@@ -27,26 +34,24 @@ struct TimerView: View {
                 .padding(.bottom, 28)
             }
         }
-        .onAppear(perform: configure)
-        .onDisappear(perform: tearDown)
-        .onChange(of: viewModel.isRunning) { _, running in
-            UIApplication.shared.isIdleTimerDisabled = running
-            Task {
-                if running {
-                    await appState.setStudying(subject: viewModel.subject)
-                } else {
-                    await appState.setNotStudying()
-                }
-            }
+        .onAppear {
+            appState.hideTabBar = true
+            syncFromStore()
         }
-        .onChange(of: viewModel.subject) { _, _ in
-            guard viewModel.isRunning else { return }
-            Task { await appState.setStudying(subject: viewModel.subject) }
+        .onDisappear {
+            appState.hideTabBar = false
+        }
+        .onReceive(ticker) { date in
+            now = date
+            _ = store.tickNow
+        }
+        .onChange(of: store.isActive) { _, _ in
+            syncFromStore()
         }
         .confirmationDialog("End this session?", isPresented: $showEndConfirmation, titleVisibility: .visible) {
             Button("End & Save") {
                 Task {
-                    await viewModel.endAndSave()
+                    await store.finishAndSave()
                     Haptics.success()
                     dismiss()
                 }
@@ -55,16 +60,25 @@ struct TimerView: View {
         } message: {
             Text("Your focus time so far will be saved.")
         }
+        .sheet(isPresented: $showHistory) {
+            HistorySheet()
+                .environment(appState)
+        }
     }
 
-    // MARK: - Top bar
+    private var activeMode: TimerMode { store.isActive ? store.mode : selectedMode }
+
     private var topBar: some View {
         HStack(spacing: 12) {
             GlassIconButton(icon: "xmark", accessibilityLabel: "Close timer") {
-                if viewModel.currentElapsed >= Config.minimumSessionSeconds && !viewModel.didJustFinish {
+                if store.isActive && store.elapsedSeconds >= Config.minimumSessionSeconds {
                     showEndConfirmation = true
+                } else if store.isActive {
+                    Task {
+                        await store.finishAndSave()
+                        dismiss()
+                    }
                 } else {
-                    Task { await viewModel.endAndSave() }
                     dismiss()
                 }
             }
@@ -72,53 +86,39 @@ struct TimerView: View {
             VStack(spacing: 1) {
                 Text("StudyRace Timer")
                     .font(DS.font(.headline, weight: .semibold))
-                Text(viewModel.statusLabel)
+                Text(store.statusLabel)
                     .font(DS.font(.caption))
                     .foregroundStyle(.secondary)
-                    .contentTransition(.opacity)
             }
             Spacer()
-            GlassIconButton(
-                icon: viewModel.isRunning ? "speaker.slash.fill" : "speaker.wave.2.fill",
-                accessibilityLabel: viewModel.isRunning ? "Mute timer" : "Timer sound on"
-            ) {
-                // The timer relies on local notifications; keep the control as a calm status toggle.
-                if viewModel.isRunning {
-                    NotificationService.shared.cancelTimerEnd(identifier: "timer-end")
-                } else if viewModel.mode != .stopwatch {
-                    NotificationService.shared.scheduleTimerEnd(
-                        after: max(viewModel.remainingSeconds, 1),
-                        title: "Focus complete ✨",
-                        body: "Your focus session is done."
-                    )
-                }
+            GlassIconButton(icon: "clock.arrow.circlepath", accessibilityLabel: "History") {
+                showHistory = true
             }
         }
     }
 
-    // MARK: - Mode
     private var modePicker: some View {
         HStack(spacing: 4) {
             ForEach(TimerMode.allCases) { mode in
                 Button {
                     Haptics.selection()
+                    guard !store.isActive else { return }
                     withAnimation(.spring(response: 0.42, dampingFraction: 0.82)) {
-                        viewModel.mode = mode
+                        selectedMode = mode
                     }
                 } label: {
                     VStack(spacing: 4) {
                         Image(systemName: mode.icon)
                             .font(.system(size: 15, weight: .semibold, design: .rounded))
-                            .symbolEffect(.bounce, value: viewModel.mode)
                         Text(mode.title)
                             .font(DS.font(.caption, weight: .semibold))
                             .lineLimit(1)
                     }
-                    .foregroundStyle(viewModel.mode == mode ? Color(red: 0.17, green: 0.15, blue: 0.28) : Color.secondary)
+                    .foregroundStyle(activeMode == mode ? Color(red: 0.17, green: 0.15, blue: 0.28) : Color.secondary)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 10)
                     .background {
-                        if viewModel.mode == mode {
+                        if activeMode == mode {
                             Capsule(style: .continuous)
                                 .fill(DS.Gradients.accent)
                                 .matchedGeometryEffect(id: "timerMode", in: modeNamespace)
@@ -128,19 +128,19 @@ struct TimerView: View {
                     .contentShape(Capsule())
                 }
                 .buttonStyle(PressableButtonStyle())
-                .accessibilityLabel("\(mode.title) mode")
+                .disabled(store.isActive)
+                .opacity(store.isActive && activeMode != mode ? 0.5 : 1)
             }
         }
         .padding(5)
         .liquidGlass(in: Capsule(style: .continuous))
     }
 
-    // MARK: - Hero
     private var timerHero: some View {
         VStack(spacing: 18) {
             ZStack {
                 ProgressRing(
-                    progress: viewModel.progress,
+                    progress: store.isActive ? store.progress : 0,
                     lineWidth: 18,
                     size: 286,
                     gradient: ringGradient,
@@ -150,34 +150,30 @@ struct TimerView: View {
                 Circle()
                     .fill(.white.opacity(0.06))
                     .frame(width: 214, height: 214)
-                    .overlay {
-                        Circle().stroke(.white.opacity(0.20), lineWidth: 1)
-                    }
+                    .overlay { Circle().stroke(.white.opacity(0.20), lineWidth: 1) }
 
                 VStack(spacing: 8) {
                     MascotView(mood: mascotMood, size: 64)
                         .frame(height: 76)
-                    Text(viewModel.formattedTime)
+                    Text(displayTime)
                         .font(.system(size: 52, weight: .bold, design: .rounded))
                         .monospacedDigit()
-                        .contentTransition(.numericText(countsDown: viewModel.mode != .stopwatch))
-                        .animation(.snappy(duration: 0.25), value: viewModel.displaySeconds)
+                        .contentTransition(.numericText(countsDown: activeMode != .stopwatch))
+                        .animation(.snappy(duration: 0.25), value: displayTime)
                         .lineLimit(1)
                         .minimumScaleFactor(0.7)
-                    Text(viewModel.phaseLabel)
+                    Text(store.isActive ? store.phaseLabel : (selectedMode == .stopwatch ? "Stopwatch" : "Focus session"))
                         .font(DS.font(.subheadline, weight: .semibold))
                         .foregroundStyle(.secondary)
                 }
             }
             .frame(maxWidth: .infinity)
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel("\(viewModel.phaseLabel), \(viewModel.formattedTime) \(viewModel.statusLabel)")
 
             HStack(spacing: 8) {
-                Image(systemName: viewModel.isBreak ? "cup.and.saucer.fill" : "sparkles")
+                Image(systemName: store.isBreak ? "cup.and.saucer.fill" : "sparkles")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(DS.Colors.lavender)
-                Text(viewModel.progressCaption)
+                Text(store.isActive ? store.progressCaption : "Ready when you are")
                     .font(DS.font(.footnote))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -189,45 +185,49 @@ struct TimerView: View {
         }
     }
 
+    private var displayTime: String {
+        if store.isActive {
+            _ = now
+            return store.formattedTime
+        }
+        if selectedMode == .stopwatch { return formatTimeHMS(seconds: 0) }
+        return formatTimeHMS(seconds: focusMinutes * 60)
+    }
+
     private var ringGradient: LinearGradient {
-        if viewModel.isBreak {
-            return DS.Gradients.fresh
-        }
-        if viewModel.mode == .pomodoro {
-            return DS.Gradients.warm
-        }
+        if store.isBreak { return DS.Gradients.fresh }
+        if activeMode == .pomodoro { return DS.Gradients.warm }
         return DS.Gradients.accent
     }
 
     private var mascotMood: MascotMood {
-        if viewModel.didJustFinish && !viewModel.isRunning { return .celebrating }
-        if viewModel.isBreak { return .sleepy }
-        if viewModel.isRunning { return .studying }
+        if store.didJustFinish && !store.isActive { return .celebrating }
+        if store.isBreak { return .sleepy }
+        if store.isRunning { return .studying }
         return .idle
     }
 
-    // MARK: - Subject and presets
     private var subjectAndPresets: some View {
         VStack(spacing: DS.Metrics.itemSpacing) {
             HStack(spacing: 10) {
                 Menu {
                     Button {
-                        viewModel.subject = nil
+                        if store.isActive { store.updateSubject(nil) } else { selectedSubject = nil }
                     } label: {
                         Label("General Study", systemImage: "book.closed.fill")
                     }
                     ForEach(appState.subjects) { subject in
                         Button {
-                            viewModel.subject = subject
+                            if store.isActive { store.updateSubject(subject) } else { selectedSubject = subject }
                         } label: {
                             Label("\(subject.emoji)  \(subject.name)", systemImage: "book.fill")
                         }
                     }
                 } label: {
                     HStack(spacing: 8) {
-                        Text(viewModel.subject?.emoji ?? "📚")
+                        Text(currentSubjectEmoji)
                             .font(.system(size: 18))
-                        Text(viewModel.subject?.name ?? "General Study")
+                        Text(currentSubjectName)
                             .font(DS.font(.subheadline, weight: .semibold))
                             .lineLimit(1)
                         Image(systemName: "chevron.up.chevron.down")
@@ -239,17 +239,15 @@ struct TimerView: View {
                     .contentShape(Capsule())
                 }
                 .liquidGlass(in: Capsule(style: .continuous), interactive: true)
-                .disabled(viewModel.isRunning && viewModel.currentElapsed > 0)
 
                 Spacer(minLength: 0)
 
-                if viewModel.completedPomodoros > 0 {
+                if store.completedPomodoros > 0 {
                     HStack(spacing: 4) {
                         Image(systemName: "leaf.fill")
                             .font(.system(size: 11, weight: .semibold))
-                        Text("\(viewModel.completedPomodoros)")
+                        Text("\(store.completedPomodoros)")
                             .font(DS.font(.caption, weight: .bold))
-                            .contentTransition(.numericText())
                     }
                     .foregroundStyle(DS.Colors.success)
                     .padding(.horizontal, 10)
@@ -258,21 +256,24 @@ struct TimerView: View {
                 }
             }
 
-            if viewModel.mode != .stopwatch, !viewModel.isRunning {
+            if activeMode != .stopwatch, !store.isRunning {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
-                        ForEach(presetMinutes, id: \.self) { minutes in
+                        ForEach([5, 15, 25, 45, 60], id: \.self) { minutes in
                             Button {
                                 Haptics.selection()
-                                withAnimation(.snappy) { viewModel.focusMinutes = minutes }
+                                withAnimation(.snappy) {
+                                    focusMinutes = minutes
+                                    store.updateFocusMinutes(minutes)
+                                }
                             } label: {
                                 Text("\(minutes)m")
                                     .font(DS.font(.footnote, weight: .semibold))
-                                    .foregroundStyle(viewModel.focusMinutes == minutes ? Color(red: 0.17, green: 0.15, blue: 0.28) : Color.primary)
+                                    .foregroundStyle(focusMinutes == minutes ? Color(red: 0.17, green: 0.15, blue: 0.28) : Color.primary)
                                     .padding(.horizontal, 16)
                                     .padding(.vertical, 9)
                                     .background {
-                                        if viewModel.focusMinutes == minutes {
+                                        if focusMinutes == minutes {
                                             Capsule().fill(DS.Gradients.accent)
                                                 .overlay(Capsule().stroke(.white.opacity(0.5), lineWidth: 1))
                                         }
@@ -287,45 +288,53 @@ struct TimerView: View {
                 .scrollClipDisabled()
             }
 
-            if viewModel.didJustFinish {
+            if store.didJustFinish && !store.isActive {
                 HStack(spacing: 10) {
                     Image(systemName: "checkmark.seal.fill")
                         .foregroundStyle(DS.Colors.success)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Session saved")
                             .font(DS.font(.subheadline, weight: .semibold))
-                        Text("\(formatDuration(seconds: viewModel.lastSavedSeconds)) of focus added.")
+                        Text("\(formatDuration(seconds: store.lastSavedSeconds)) of focus added.")
                             .font(DS.font(.caption))
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
+                    Text(store.syncStatus)
+                        .font(DS.font(.caption2, weight: .semibold))
+                        .foregroundStyle(store.syncStatus == "Synced" ? DS.Colors.success : .secondary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(Capsule().fill(Color.primary.opacity(0.06)))
                 }
                 .padding(14)
                 .liquidGlass(in: RoundedRectangle(cornerRadius: 20, style: .continuous))
                 .transition(.move(edge: .top).combined(with: .opacity))
             }
         }
-        .animation(.spring(response: 0.45, dampingFraction: 0.84), value: viewModel.didJustFinish)
     }
 
-    private var presetMinutes: [Int] {
-        [5, 15, 25, 45, 60]
+    private var currentSubjectName: String {
+        if store.isActive { return store.subjectName }
+        return selectedSubject?.name ?? "General Study"
+    }
+    private var currentSubjectEmoji: String {
+        if store.isActive { return store.subjectEmoji }
+        return selectedSubject?.emoji ?? "📚"
     }
 
-    // MARK: - Controls
     private var controls: some View {
         VStack(spacing: 12) {
             Button {
-                if viewModel.didJustFinish {
-                    dismiss()
-                    return
+                if store.isActive {
+                    store.toggleStartPause(mode: activeMode, focusMinutes: focusMinutes, subject: selectedSubject)
+                } else {
+                    store.start(mode: selectedMode, focusMinutes: focusMinutes, subject: selectedSubject)
                 }
-                viewModel.toggle()
             } label: {
                 HStack(spacing: 11) {
-                    Image(systemName: viewModel.didJustFinish ? "house.fill" : (viewModel.isRunning ? "pause.fill" : "play.fill"))
+                    Image(systemName: store.isRunning ? "pause.fill" : "play.fill")
                         .font(.system(size: 18, weight: .bold, design: .rounded))
-                        .symbolEffect(.bounce, value: viewModel.isRunning)
                     Text(primaryTitle)
                         .font(DS.font(.headline, weight: .bold))
                 }
@@ -340,64 +349,79 @@ struct TimerView: View {
                 }
             }
             .buttonStyle(PressableButtonStyle())
-            .accessibilityLabel(primaryTitle)
 
             HStack(spacing: 12) {
-                if viewModel.isBreak {
+                if store.isBreak {
                     GlassActionButton(title: "Skip break", icon: "forward.fill", style: .secondary, isWide: true) {
-                        withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) {
-                            viewModel.skipBreak()
-                        }
+                        store.skipBreak()
                     }
-                } else if viewModel.currentElapsed > 0 {
+                } else if store.isActive {
                     GlassActionButton(title: "End & save", icon: "checkmark", style: .secondary, isWide: true) {
                         Task {
-                            await viewModel.endAndSave()
+                            await store.finishAndSave()
                             Haptics.success()
                             dismiss()
                         }
                     }
                 }
 
-                if !viewModel.isRunning && viewModel.currentElapsed > 0 {
+                if store.isActive && !store.isRunning {
                     GlassIconButton(icon: "arrow.counterclockwise", size: 52, accessibilityLabel: "Reset timer") {
-                        withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) {
-                            viewModel.reset()
-                        }
+                        Task { await store.resetDiscard() }
                     }
                 }
+            }
+
+            if store.isActive {
+                Text("Leaving this screen won't stop your timer.")
+                    .font(DS.font(.caption))
+                    .foregroundStyle(.secondary)
             }
         }
     }
 
     private var primaryTitle: String {
-        if viewModel.didJustFinish { return "Back to Home" }
-        return viewModel.isRunning ? "Pause" : (viewModel.currentElapsed > 0 ? "Resume" : "Start \(viewModel.mode.title)")
+        if !store.isActive { return "Start \(selectedMode.title)" }
+        return store.isRunning ? "Pause" : "Resume"
     }
 
-    // MARK: - Lifecycle
-    private func configure() {
-        appState.hideTabBar = true
-        viewModel.onSessionCompleted = { [appState] subject, started, ended, duration, mode in
-            await appState.saveCompletedSession(
-                subject: subject,
-                startedAt: started,
-                endedAt: ended,
-                durationSeconds: duration,
-                mode: mode
-            )
+    private var historyCard: some View {
+        GlassCard(cornerRadius: DS.Radius.card, padding: 16, interactive: true) {
+            Button {
+                showHistory = true
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "chart.bar.xaxis")
+                        .font(.system(size: 20, weight: .semibold))
+                        .foregroundStyle(DS.Colors.lavender)
+                        .frame(width: 38, height: 38)
+                        .background(Circle().fill(DS.Colors.lavender.opacity(0.14)))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("History")
+                            .font(DS.font(.headline, weight: .semibold))
+                        Text("See your study sessions and daily totals")
+                            .font(DS.font(.caption))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .buttonStyle(.plain)
         }
     }
 
-    private func tearDown() {
-        viewModel.teardown()
-        appState.hideTabBar = false
-        UIApplication.shared.isIdleTimerDisabled = false
-        Task { await appState.setNotStudying() }
+    private func syncFromStore() {
+        if let s = store.active {
+            selectedMode = s.mode
+            focusMinutes = s.focusMinutes
+            if let id = s.subjectId {
+                selectedSubject = StudySubject(id: id, name: s.subjectName, emoji: s.subjectEmoji, colorHex: "#B8A9F0")
+            } else {
+                selectedSubject = nil
+            }
+        }
     }
-}
-
-#Preview {
-    TimerView()
-        .environment(AppState.shared)
 }

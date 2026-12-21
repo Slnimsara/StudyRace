@@ -30,6 +30,7 @@ struct AdminView: View {
                     versionSection
                     announcementSection
                     reportsSection
+                    feedbackSection
                     Spacer(minLength: 8)
                 }
                 .padding(.horizontal, DS.Metrics.screenHorizontal)
@@ -43,6 +44,7 @@ struct AdminView: View {
         .task {
             seedForms()
             await appState.loadReports()
+            await appState.loadFeedbackInbox()
         }
         .alert("Remove this message?", isPresented: Binding(
             get: { deleteTarget != nil },
@@ -272,6 +274,81 @@ struct AdminView: View {
                                     .padding(.horizontal, 12)
                                     .padding(.vertical, 7)
                                     .liquidGlass(in: Capsule(), interactive: true)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Feedback
+    private var feedbackSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SectionHeader(
+                title: "Feedback inbox",
+                subtitle: appState.feedbackItems.isEmpty ? "No feedback yet" : "\(appState.feedbackItems.count) latest items",
+                actionTitle: appState.isLoadingFeedback ? nil : "Refresh",
+                action: {
+                    Task { await appState.loadFeedbackInbox() }
+                }
+            )
+
+            if appState.isLoadingFeedback && appState.feedbackItems.isEmpty {
+                ShimmerBlock(height: 96, cornerRadius: 24)
+            } else if appState.feedbackItems.isEmpty {
+                GlassCard(cornerRadius: 24) {
+                    HStack(spacing: 12) {
+                        Image(systemName: "tray.fill")
+                            .font(.system(size: 22, weight: .semibold))
+                            .foregroundStyle(DS.Colors.lavender)
+                        Text("No feedback yet. New feedback will appear here.")
+                            .font(DS.font(.footnote))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            } else {
+                VStack(spacing: 10) {
+                    ForEach(appState.feedbackItems) { item in
+                        GlassCard(cornerRadius: 24, padding: 16) {
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack(spacing: 8) {
+                                    Label(item.category.title, systemImage: item.category.icon)
+                                        .font(DS.font(.caption, weight: .semibold))
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 5)
+                                        .background(Capsule().fill(DS.Colors.lavender.opacity(0.14)))
+                                    if let rating = item.rating {
+                                        HStack(spacing: 2) {
+                                            ForEach(1...5, id: \.self) { star in
+                                                Image(systemName: star <= rating ? "star.fill" : "star")
+                                                    .font(.system(size: 9, weight: .bold))
+                                                    .foregroundStyle(star <= rating ? DS.Colors.gold : .secondary.opacity(0.4))
+                                            }
+                                        }
+                                    }
+                                    Spacer()
+                                    Text(TimeText.relative(item.createdAt))
+                                        .font(DS.font(.caption2))
+                                        .foregroundStyle(.secondary)
+                                }
+                                Text(item.message)
+                                    .font(DS.font(.subheadline))
+                                    .fixedSize(horizontal: false, vertical: true)
+                                HStack {
+                                    Text(item.platform.uppercased())
+                                        .font(DS.font(.caption2, weight: .semibold))
+                                        .foregroundStyle(.secondary)
+                                    if let v = item.appVersion, !v.isEmpty {
+                                        Text("v\(v)")
+                                            .font(DS.font(.caption2))
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    Text(item.userId.uuidString.prefix(8))
+                                        .font(DS.font(.caption2))
+                                        .foregroundStyle(.secondary)
                                 }
                             }
                         }

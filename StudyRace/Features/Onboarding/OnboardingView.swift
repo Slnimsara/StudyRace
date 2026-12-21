@@ -212,7 +212,7 @@ struct OnboardingView: View {
                     .buttonStyle(PressableButtonStyle())
                 }
 
-                Text("By continuing you agree to our Terms and Privacy Policy.")
+                Text(mode == .signUp ? "By creating an account you agree to the community rules." : "By continuing you agree to our Terms and Privacy Policy.")
                     .font(DS.font(.caption2))
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)

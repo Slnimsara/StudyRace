@@ -22,6 +22,8 @@ create table if not exists public.profiles (
     show_on_leaderboard boolean not null default true,
     is_admin boolean not null default false,
     timezone text not null default 'UTC',
+    rules_accepted_version integer not null default 0,
+    rules_accepted_at timestamptz,
     created_at timestamptz not null default now(),
     updated_at timestamptz not null default now()
 );
@@ -31,6 +33,8 @@ alter table public.profiles add column if not exists is_admin boolean not null d
 alter table public.profiles add column if not exists timezone text not null default 'UTC';
 alter table public.profiles add column if not exists updated_at timestamptz not null default now();
 alter table public.profiles add column if not exists avatar_url text;
+alter table public.profiles add column if not exists rules_accepted_version integer not null default 0;
+alter table public.profiles add column if not exists rules_accepted_at timestamptz;
 
 create unique index if not exists profiles_username_unique on public.profiles (lower(username));
 create index if not exists idx_profiles_username_search on public.profiles (lower(username));
@@ -163,6 +167,20 @@ create table if not exists public.message_reports (
 );
 
 create index if not exists idx_reports_created on public.message_reports(created_at desc);
+
+create table if not exists public.feedback (
+    id uuid primary key default gen_random_uuid(),
+    user_id uuid not null references public.profiles(id) on delete cascade,
+    category text not null check (category in ('bug', 'idea', 'other')),
+    message text not null check (char_length(btrim(message)) between 3 and 1000),
+    rating integer check (rating between 1 and 5),
+    platform text not null default 'ios',
+    app_version text,
+    created_at timestamptz not null default now()
+);
+
+create index if not exists idx_feedback_created on public.feedback(created_at desc);
+create index if not exists idx_feedback_user on public.feedback(user_id, created_at desc);
 
 create table if not exists public.announcements (
     id uuid primary key default gen_random_uuid(),
@@ -566,6 +584,7 @@ alter table public.messages enable row level security;
 alter table public.last_read enable row level security;
 alter table public.blocks enable row level security;
 alter table public.message_reports enable row level security;
+alter table public.feedback enable row level security;
 alter table public.announcements enable row level security;
 alter table public.app_versions enable row level security;
 
@@ -753,6 +772,15 @@ drop policy if exists "Admins delete reports" on public.message_reports;
 create policy "Admins delete reports" on public.message_reports
 for delete to authenticated using (public.is_admin());
 
+-- Feedback -------------------------------------------------------------------
+drop policy if exists "Feedback insert own" on public.feedback;
+create policy "Feedback insert own" on public.feedback
+for insert to authenticated with check (auth.uid() = user_id);
+
+drop policy if exists "Admins read feedback" on public.feedback;
+create policy "Admins read feedback" on public.feedback
+for select to authenticated using (public.is_admin());
+
 -- Announcements --------------------------------------------------------------
 drop policy if exists "Announcements select signed in" on public.announcements;
 create policy "Announcements select signed in" on public.announcements
@@ -791,6 +819,7 @@ grant select, insert, update, delete on public.messages to authenticated;
 grant select, insert, update, delete on public.last_read to authenticated;
 grant select, insert, delete on public.blocks to authenticated;
 grant select, insert, delete on public.message_reports to authenticated;
+grant select, insert on public.feedback to authenticated;
 grant select, insert, update, delete on public.announcements to authenticated;
 grant select, insert, update, delete on public.app_versions to authenticated;
 

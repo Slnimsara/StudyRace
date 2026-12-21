@@ -7,6 +7,7 @@ struct ProfileView: View {
     @State private var showEdit = false
     @State private var showAnnouncements = false
     @State private var showVersion = false
+    @State private var showFeedback = false
     @State private var photoItem: PhotosPickerItem?
     @State private var cropImage: UIImage?
     @State private var showCrop = false
@@ -43,6 +44,12 @@ struct ProfileView: View {
                 .presentationDetents([.large])
                 .presentationBackground(.clear)
         }
+        .sheet(isPresented: $showFeedback) {
+            FeedbackSheet()
+                .environment(appState)
+                .presentationDetents([.large])
+                .presentationBackground(.clear)
+        }
         .sheet(isPresented: $showVersion) {
             if let version = appState.latestVersion {
                 VersionUpdateSheet(version: version) {
@@ -62,6 +69,8 @@ struct ProfileView: View {
                 }
             }
             Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("No inappropriate photos. Photos that break the community rules will be removed.")
         }
         .onChange(of: photoItem) { _, newItem in
             guard let newItem else { return }
@@ -87,6 +96,19 @@ struct ProfileView: View {
             Text("Profile")
                 .font(.system(size: 34, weight: .bold, design: .rounded))
             Spacer()
+            Button {
+                Haptics.selection()
+                showFeedback = true
+            } label: {
+                Image(systemName: "envelope.fill")
+                    .font(.system(size: 16, weight: .semibold, design: .rounded))
+                    .frame(width: 44, height: 44)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(PressableButtonStyle())
+            .liquidGlass(in: Circle(), interactive: true)
+            .accessibilityLabel("Send feedback")
+
             NavigationLink {
                 SettingsView()
             } label: {
@@ -243,6 +265,14 @@ struct ProfileView: View {
                     detail: "\(appState.announcementUnreadCount) unread",
                     badge: appState.announcementUnreadCount > 0
                 )
+            }
+            .buttonStyle(PressableButtonStyle())
+
+            Button {
+                Haptics.selection()
+                showFeedback = true
+            } label: {
+                menuRow(icon: "envelope.fill", tint: DS.Colors.peach, title: "Send feedback", detail: "Report a bug or share an idea", badge: nil)
             }
             .buttonStyle(PressableButtonStyle())
 

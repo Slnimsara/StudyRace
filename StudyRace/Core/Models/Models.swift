@@ -13,6 +13,8 @@ struct UserProfile: Identifiable, Codable, Hashable {
     var showOnLeaderboard: Bool
     var isAdmin: Bool
     var timezone: String
+    var rulesAcceptedVersion: Int
+    var rulesAcceptedAt: Date?
     var createdAt: Date
 
     var initials: String {
@@ -32,6 +34,8 @@ struct UserProfile: Identifiable, Codable, Hashable {
             showOnLeaderboard: true,
             isAdmin: false,
             timezone: TimeZone.current.identifier,
+            rulesAcceptedVersion: 0,
+            rulesAcceptedAt: nil,
             createdAt: Date()
         )
     }
@@ -263,6 +267,53 @@ enum MedalTier: Int, CaseIterable, Codable, Identifiable {
         guard span > 0 else { return 1.0 }
         return min(max((totalHours - Double(current.hoursRequired)) / span, 0), 1)
     }
+}
+
+// MARK: - Feedback & Rules
+enum FeedbackCategory: String, CaseIterable, Codable, Identifiable {
+    case bug
+    case idea
+    case other
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .bug: return "Bug"
+        case .idea: return "Idea"
+        case .other: return "Other"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .bug: return "ladybug.fill"
+        case .idea: return "lightbulb.fill"
+        case .other: return "ellipsis.bubble.fill"
+        }
+    }
+}
+
+struct FeedbackItem: Identifiable, Hashable {
+    var id: UUID
+    var userId: UUID
+    var category: FeedbackCategory
+    var message: String
+    var rating: Int?
+    var platform: String
+    var appVersion: String?
+    var createdAt: Date
+}
+
+enum CommunityRules {
+    static let version = 1
+    static let items: [String] = [
+        "Be kind and respectful. No bullying, insults, harassment or hate.",
+        "No fights and no threats. Disagree politely or walk away.",
+        "No inappropriate photos, videos, voice messages or profile pictures. Nothing sexual, violent or shocking.",
+        "No inappropriate behaviour or language. Keep StudyRace clean and study-friendly.",
+        "Do not share private information (phone numbers, addresses, passwords) and do not spam or scam.",
+        "Report anything that breaks these rules. Messages can be removed and accounts can be blocked."
+    ]
 }
 
 // MARK: - Chat

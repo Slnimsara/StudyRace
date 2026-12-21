@@ -9,6 +9,8 @@ struct SettingsView: View {
     @State private var showDeleteConfirm = false
     @State private var showPermissionAlert = false
     @State private var showVersion = false
+    @State private var showRules = false
+    @State private var showFeedback = false
     @State private var isDeleting = false
 
     var body: some View {
@@ -40,6 +42,21 @@ struct SettingsView: View {
                     }
             }
             .presentationBackground(.clear)
+        }
+        .sheet(isPresented: $showRules) {
+            NavigationStack {
+                CommunityRulesView(mode: .readOnly)
+                    .environment(appState)
+                    .toolbar {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button("Done") { showRules = false }
+                        }
+                    }
+            }
+        }
+        .sheet(isPresented: $showFeedback) {
+            FeedbackSheet()
+                .environment(appState)
         }
         .sheet(isPresented: $showVersion) {
             if let version = appState.latestVersion {
@@ -308,6 +325,20 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 10) {
             SectionHeader(title: "Privacy & support")
             VStack(spacing: 2) {
+                Button {
+                    showRules = true
+                } label: {
+                    settingsRow(icon: "heart.text.square.fill", title: "Community rules")
+                }
+                .buttonStyle(PressableButtonStyle())
+
+                Button {
+                    showFeedback = true
+                } label: {
+                    settingsRow(icon: "envelope.fill", title: "Send feedback")
+                }
+                .buttonStyle(PressableButtonStyle())
+
                 NavigationLink {
                     LegalView(kind: .privacy)
                 } label: {
