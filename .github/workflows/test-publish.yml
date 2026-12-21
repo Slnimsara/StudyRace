@@ -1,0 +1,40 @@
+name: Test publish pipeline
+on:
+  workflow_dispatch:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    env:
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+      PLATFORM: ios
+      TEST_FILE: StudyRace-selftest.bin
+    steps:
+      - name: Upload test file and verify the public link
+        run: |
+          set -euo pipefail
+          head -c 2048 /dev/urandom > "$TEST_FILE"
+          curl -sS --fail-with-body -X POST "$SUPABASE_URL/storage/v1/object/downloads/$TEST_FILE" \
+            -H "Authorization: Bearer $SUPABASE_SERVICE_KEY" -H "apikey: $SUPABASE_SERVICE_KEY" \
+            -H "x-upsert: true" -H "Content-Type: application/octet-stream" --data-binary "@$TEST_FILE"
+          CODE=$(curl -s -o /dev/null -w "%{http_code}" "$SUPABASE_URL/storage/v1/object/public/downloads/$TEST_FILE")
+          if [ "$CODE" != "200" ]; then echo "FAIL: public link returned HTTP $CODE (is the downloads bucket public?)"; exit 1; fi
+          echo "Upload and public link OK"
+      - name: Insert a fake 0.0.0 version row and remove it again
+        run: |
+          set -euo pipefail
+          BODY=$(jq -n --arg p "$PLATFORM" '{latest_version:"0.0.0",min_version:"0.0.0",release_notes:"pipeline self-test",download_url:"https://example.invalid",force_update:false,platform:$p}')
+          curl -sS --fail-with-body -X POST "$SUPABASE_URL/rest/v1/app_versions" \
+            -H "Authorization: Bearer $SUPABASE_SERVICE_KEY" -H "apikey: $SUPABASE_SERVICE_KEY" \
+            -H "Content-Type: application/json" -H "Prefer: return=minimal" -d "$BODY"
+          curl -sS --fail-with-body -X DELETE "$SUPABASE_URL/rest/v1/app_versions?latest_version=eq.0.0.0&platform=eq.$PLATFORM" \
+            -H "Authorization: Bearer $SUPABASE_SERVICE_KEY" -H "apikey: $SUPABASE_SERVICE_KEY"
+          echo "Database insert and delete OK"
+      - name: Clean up the test file (always runs)
+        if: always()
+        run: |
+          curl -sS -X DELETE "$SUPABASE_URL/storage/v1/object/downloads" \
+            -H "Authorization: Bearer $SUPABASE_SERVICE_KEY" -H "apikey: $SUPABASE_SERVICE_KEY" \
+            -H "Content-Type: application/json" -d "{\"prefixes\":[\"$TEST_FILE\"]}" || true
+      - name: Result
+        run: echo "PASS - secrets, storage, public link and database all work"

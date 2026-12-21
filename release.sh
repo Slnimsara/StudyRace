@@ -3,10 +3,38 @@ set -euo pipefail
 
 usage() {
   echo "Usage: ./release.sh <version> \"notes with \\n for new lines\" [force]" >&2
+  echo "       ./release.sh test" >&2
   echo "Example: ./release.sh 1.2.1 \"Bug fixes\\nFaster app\" [force]" >&2
 }
 
-if [ "${1:-}" = "" ] || [ "${2:-}" = "" ]; then
+if [ "${1:-}" = "" ]; then
+  usage
+  echo "Error: argument required." >&2
+  exit 1
+fi
+
+# Test mode: trigger the self-cleaning publish pipeline test.
+if [ "${1:-}" = "test" ]; then
+  echo "Triggering publish pipeline test..."
+  gh workflow run test-publish.yml
+  echo "Waiting 10 seconds for the run to start..."
+  sleep 10
+  RUN_ID="$(gh run list --workflow=test-publish.yml --limit 1 --json databaseId -q '.[0].databaseId' 2>/dev/null || true)"
+  if [ -z "$RUN_ID" ] || [ "$RUN_ID" = "null" ]; then
+    echo "Pipeline test FAILED - could not find the workflow run." >&2
+    exit 1
+  fi
+  echo "Watching run $RUN_ID..."
+  if gh run watch "$RUN_ID" --exit-status; then
+    echo "Pipeline test passed"
+    exit 0
+  else
+    echo "Pipeline test FAILED - see the log above" >&2
+    exit 1
+  fi
+fi
+
+if [ "${2:-}" = "" ]; then
   usage
   echo "Error: version and notes are required." >&2
   exit 1
