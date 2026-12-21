@@ -67,30 +67,22 @@ jobs:
           path: StudyRace.ipa
           retention-days: 14
 
-      - name: Publish to Supabase and announce the update
+      - name: Announce the update in Supabase (uses GitHub Release download link)
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
           PLATFORM: ios
-          SRC_FILE: StudyRace.ipa
-          CONTENT_TYPE: application/octet-stream
         run: |
           set -euo pipefail
           VERSION="${GITHUB_REF_NAME#v}"
-          EXT="${SRC_FILE##*.}"
-          FILE="StudyRace-${VERSION}.${EXT}"
-          cp "$SRC_FILE" "$FILE"
-          curl -sS --fail-with-body -X POST "$SUPABASE_URL/storage/v1/object/downloads/$FILE" \
-            -H "Authorization: Bearer $SUPABASE_SERVICE_KEY" \
-            -H "apikey: $SUPABASE_SERVICE_KEY" \
-            -H "x-upsert: true" \
-            -H "Content-Type: $CONTENT_TYPE" \
-            --data-binary "@$FILE"
           if [ -f RELEASE_NOTES.md ]; then NOTES="$(cat RELEASE_NOTES.md)"; else NOTES="Bug fixes and improvements"; fi
           FORCE=false; MIN="1.0.0"
           if [ -f FORCE_UPDATE ]; then FORCE=true; MIN="$VERSION"; fi
-          URL="$SUPABASE_URL/storage/v1/object/public/downloads/$FILE"
+
+          # The release job below publishes StudyRace.ipa to the GitHub Release (public download).
+          URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/StudyRace.ipa"
+
           BODY=$(jq -n --arg v "$VERSION" --arg m "$MIN" --arg n "$NOTES" --arg u "$URL" --arg p "$PLATFORM" --argjson f "$FORCE" \
             '{latest_version:$v,min_version:$m,release_notes:$n,download_url:$u,force_update:$f,platform:$p}')
           curl -sS --fail-with-body -X POST "$SUPABASE_URL/rest/v1/app_versions" \
@@ -99,25 +91,7 @@ jobs:
             -H "Content-Type: application/json" \
             -H "Prefer: return=minimal" \
             -d "$BODY"
-
-      - name: Delete old downloads (keep newest 3)
-        if: startsWith(github.ref, 'refs/tags/v')
-        env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
-          EXT: ipa
-        run: |
-          set -euo pipefail
-          LIST=$(curl -sS -X POST "$SUPABASE_URL/storage/v1/object/list/downloads" \
-            -H "Authorization: Bearer $SUPABASE_SERVICE_KEY" -H "apikey: $SUPABASE_SERVICE_KEY" \
-            -H "Content-Type: application/json" \
-            -d '{"prefix":"","limit":200,"sortBy":{"column":"created_at","order":"desc"}}')
-          OLD=$(echo "$LIST" | jq -c --arg ext "$EXT" '[.[] | select(.name | test("^StudyRace-[0-9][0-9.]*\\." + $ext + "$")) | .name] | .[3:]')
-          if [ "$OLD" != "[]" ]; then
-            curl -sS -X DELETE "$SUPABASE_URL/storage/v1/object/downloads" \
-              -H "Authorization: Bearer $SUPABASE_SERVICE_KEY" -H "apikey: $SUPABASE_SERVICE_KEY" \
-              -H "Content-Type: application/json" -d "{\"prefixes\":$OLD}"
-          fi
+          echo "Announced: $URL" 
 
   fallback:
     name: Build on latest macOS (fallback)
